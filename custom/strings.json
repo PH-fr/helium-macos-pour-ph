@@ -1,0 +1,82 @@
+[
+  {
+    "file": "chrome/app/chromium_strings.grd",
+    "section": "else",
+    "id": "IDS_PRODUCT_NAME",
+    "en": "{name}"
+  },
+  {
+    "file": "chrome/app/chromium_strings.grd",
+    "section": "else",
+    "id": "IDS_SHORT_PRODUCT_NAME",
+    "en": "{name}"
+  },
+  {
+    "file": "chrome/app/settings_chromium_strings.grdp",
+    "section": "else",
+    "id": "IDS_SETTINGS_ABOUT_PROGRAM",
+    "en": "About {name}",
+    "fr": "À propos de {name}"
+  },
+  {
+    "file": "components/components_chromium_strings.grd",
+    "id": "IDS_SHORT_PRODUCT_LOGO_ALT_TEXT",
+    "en": "{name} logo",
+    "fr": "Logo {name}"
+  },
+  {
+    "file": "chrome/app/chromium_strings.grd",
+    "section": "else",
+    "id": "IDS_ABOUT_VERSION_COPYRIGHT",
+    "en": "© <ph name=\"YEAR\">{0,date,y}<ex>2016</ex></ph> The {name} contributors for the changes in this edition.",
+    "fr": "© <ph name=\"YEAR\" /> Les contributeurs de {name} pour les modifications de cette édition."
+  },
+  {
+    "file": "chrome/app/chromium_strings.grd",
+    "id": "IDS_DEFAULT_BROWSER_INFOBAR_TEXT",
+    "en": "{name} isn't your default browser",
+    "fr": "{name} n’est pas votre navigateur par défaut"
+  },
+  {
+    "file": "chrome/app/chromium_strings.grd",
+    "id": "IDS_DEFAULT_BROWSER_CHANGED_MESSAGE",
+    "en": "{name} is no longer your default browser. Set it as your default browser?",
+    "fr": "{name} n’est plus votre navigateur par défaut. Voulez-vous le définir par défaut ?"
+  },
+  {
+    "file": "chrome/app/settings_chromium_strings.grdp",
+    "id": "IDS_SETTINGS_DEFAULT_BROWSER_DEFAULT",
+    "en": "{name} is your default browser",
+    "fr": "{name} est votre navigateur par défaut"
+  },
+  {
+    "file": "chrome/app/settings_chromium_strings.grdp",
+    "id": "IDS_SETTINGS_DEFAULT_BROWSER_DEFAULT_THANK_YOU",
+    "en": "Thanks for choosing {name} as your default browser!",
+    "fr": "Merci d’avoir choisi {name} comme navigateur par défaut !"
+  },
+  {
+    "file": "chrome/app/settings_chromium_strings.grdp",
+    "id": "IDS_SETTINGS_DEFAULT_BROWSER_MAKE_DEFAULT",
+    "en": "Make {name} the default browser",
+    "fr": "Définir {name} comme navigateur par défaut"
+  },
+  {
+    "file": "chrome/app/settings_chromium_strings.grdp",
+    "id": "IDS_SETTINGS_DEFAULT_BROWSER_MAKE_DEFAULT_USER_VALUE",
+    "en": "Use {name} when you open links in messages, documents, and other apps",
+    "fr": "Ouvrez avec {name} les liens dans vos messages, vos documents et les autres applications"
+  },
+  {
+    "file": "chrome/app/settings_chromium_strings.grdp",
+    "id": "IDS_SETTINGS_DEFAULT_BROWSER_ERROR",
+    "en": "{name} cannot determine or set the default browser",
+    "fr": "{name} ne peut pas identifier ni définir le navigateur par défaut"
+  },
+  {
+    "file": "components/components_chromium_strings.grd",
+    "id": "IDS_VERSION_UI_LICENSE",
+    "en": "{name} is based on Helium by The Helium Authors, the <ph name=\"BEGIN_LINK_CHROMIUM\">&lt;a target=\"_blank\" href=\"$1\" aria-description=\"$3\"&gt;</ph>Chromium<ph name=\"END_LINK_CHROMIUM\">&lt;/a&gt;</ph> open source project, and other <ph name=\"BEGIN_LINK_OSS\">&lt;a target=\"_blank\" href=\"$2\" aria-description=\"$3\"&gt;</ph>open source software<ph name=\"END_LINK_OSS\">&lt;/a&gt;</ph>.",
+    "fr": "{name} repose sur Helium et le travail de ses auteurs, le projet libre <ph name=\"BEGIN_LINK_CHROMIUM\" />Chromium<ph name=\"END_LINK_CHROMIUM\" /> et d’autres <ph name=\"BEGIN_LINK_OSS\" />logiciels libres<ph name=\"END_LINK_OSS\" />."
+  }
+]

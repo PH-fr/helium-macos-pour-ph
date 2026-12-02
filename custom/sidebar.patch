@@ -1,0 +1,893 @@
+--- a/chrome/browser/resource_coordinator/BUILD.gn
++++ b/chrome/browser/resource_coordinator/BUILD.gn
+@@ -122,6 +122,9 @@
+       "tab_manager_resource_coordinator_signal_observer.cc",
+     ]
+ 
++    if (is_mac) {
++      deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++    }
+     deps += [
+       "//chrome/browser/devtools",
+       "//chrome/browser/memory",
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -17,6 +17,14 @@
+ #include "base/notreached.h"
+ #include "base/process/process_metrics.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "content/public/browser/render_frame_host.h"
++#endif
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+@@ -272,6 +280,13 @@
+     uint64_t tab_memory_footprint_estimate) {
+   content::WebContents* const old_contents = web_contents();
+   content::WebContents::CreateParams create_params(tab_strip_model_->profile());
++#if BUILDFLAG(IS_MAC)
++  const auto* sidebar = PhSidebarTab::From(old_contents);
++  if (sidebar) {
++    create_params.site_instance =
++        old_contents->GetPrimaryMainFrame()->GetSiteInstance();
++  }
++#endif
+   // TODO(fdoray): Consider setting |initially_hidden| to true when the tab is
+   // OCCLUDED. Will require checking that the tab reload correctly when it
+   // becomes VISIBLE.
+@@ -284,6 +299,11 @@
+   std::unique_ptr<content::WebContents> null_contents =
+       content::WebContents::Create(create_params);
+   content::WebContents* raw_null_contents = null_contents.get();
++#if BUILDFLAG(IS_MAC)
++  if (sidebar) {
++    PhSidebarTab::Mark(raw_null_contents, sidebar->entry, sidebar->pharmacy);
++  }
++#endif
+ 
+   UpdatePreDiscardResourceUsage(raw_null_contents, discard_reason,
+                                 tab_memory_footprint_estimate);
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -136,6 +136,9 @@
+       "session_service_lookup.cc",
+       "session_service_utils.cc",
+     ]
++    if (is_mac) {
++      deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++    }
+ 
+     deps += [
+       "//chrome/browser:after_startup_task_utils",
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -19,6 +19,10 @@
+ #include "base/strings/to_string.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -802,6 +806,12 @@
+   for (const tabs::TabInterface* tab_interface : *tab_strip) {
+     WebContents* tab = tab_interface->GetContents();
+     DCHECK(tab);
++#if BUILDFLAG(IS_MAC)
++    if (PhSidebarTab::From(tab)) {
++      ++index;
++      continue;
++    }
++#endif
+     const std::optional<tab_groups::TabGroupId> group_id =
+         tab_strip->GetTabGroupForTab(index);
+     const std::optional<split_tabs::SplitTabId> split_id =
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -586,7 +586,10 @@
+       "//ui/base",
+       "//ui/base/mojom:ui_base_types",
+     ]
+-  }
++
++    if (is_mac) {
++      deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++    }  }
+ 
+   source_set("browser_tab_restorer") {
+     sources = [ "browser_tab_restorer.cc" ]
+@@ -989,6 +992,9 @@
+     if (is_win || is_mac || is_linux) {
+       deps += [ "//chrome/browser/ui/views/scheduled_restart" ]
+     }
++    if (is_mac) {
++      deps += [ ":ph_sidebar_tab" ]
++    }
+   }
+ }
+ if (is_mac) {
+@@ -1631,6 +1637,7 @@
+ 
+   source_set("browser_tab_strip_model_delegate_impl") {
+     sources = [ "browser_tab_strip_model_delegate.cc" ]
++
+     public_deps = [ ":browser_tab_strip" ]
+     deps = [
+       ":browser_commands",
+@@ -1683,6 +1690,10 @@
+         "//chrome/common:chrome_features",
+       ]
+     }
++    if (is_mac) {
++      deps += [ ":ph_sidebar_tab" ]
++    }
++
+   }
+ 
+   source_set("idle_bubble") {
+@@ -2543,3 +2554,13 @@
+     ]
+   }
+ }
++
++if (is_mac) {
++  source_set("ph_sidebar_tab") {
++    sources = [ "ph_sidebar_tab.h" ]
++    public_deps = [
++      "//base",
++      "//content/public/browser",
++    ]
++  }
++}
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -29,6 +29,10 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+@@ -601,6 +605,11 @@
+     TabStripModel* model,
+     tabs::TabInterface* tab,
+     const std::optional<tab_groups::TabGroupId>& focused_group) {
++#if BUILDFLAG(IS_MAC)
++  if (PhSidebarTab::From(tab->GetContents())) {
++    return false;
++  }
++#endif
+   // Do not select the tab if it is in a collapsed group.
+   if (tab->GetGroup().has_value() &&
+       model->IsGroupCollapsed(tab->GetGroup().value())) {
+@@ -1800,6 +1809,11 @@
+     return false;
+   }
+   WebContents* contents = browser->GetTabStripModel()->GetWebContentsAt(index);
++#if BUILDFLAG(IS_MAC)
++  if (PhSidebarTab::From(contents)) {
++    return false;
++  }
++#endif
+   return contents;
+ }
+ 
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_live_tab_context.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -184,6 +190,14 @@
+   return WindowMetadataController::From(&*browser_)->user_title();
+ }
+ 
++bool BrowserLiveTabContext::IncludeInClosedWindow(int index) const {
++#if BUILDFLAG(IS_MAC)
++  return !PhSidebarTab::From(tab_strip_model_->GetWebContentsAt(index));
++#else
++  return true;
++#endif
++}
++
+ sessions::LiveTab* BrowserLiveTabContext::GetLiveTabAt(int index) const {
+   return sessions::ContentLiveTab::GetOrCreateForWebContents(
+       tab_strip_model_->GetWebContentsAt(index));
+--- a/chrome/browser/ui/browser_live_tab_context.h
++++ b/chrome/browser/ui/browser_live_tab_context.h
+@@ -72,6 +72,7 @@
+   int GetSelectedIndex() const override;
+   std::string GetAppName() const override;
+   std::string GetUserTitle() const override;
++  bool IncludeInClosedWindow(int index) const override;
+   sessions::LiveTab* GetLiveTabAt(int index) const override;
+   sessions::LiveTab* GetActiveLiveTab() const override;
+   void ActivateRestoredTab(sessions::LiveTab* tab) override;
+--- a/chrome/browser/ui/browser_tab_strip_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
+@@ -13,6 +13,10 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/user_metrics.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ #include "chrome/browser/glic/public/glic_keyed_service.h"
+ #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+@@ -234,6 +238,11 @@
+ 
+ std::optional<SessionID> BrowserTabStripModelDelegate::CreateHistoricalTab(
+     content::WebContents* contents) {
++#if BUILDFLAG(IS_MAC)
++  if (PhSidebarTab::From(contents)) {
++    return std::nullopt;
++  }
++#endif
+   if (!BrowserSupportsHistoricalEntries()) {
+     return std::nullopt;
+   }
+--- a/chrome/browser/ui/navigator/BUILD.gn
++++ b/chrome/browser/ui/navigator/BUILD.gn
+@@ -78,6 +78,10 @@
+ 
+   if (is_android) {
+     deps += [ "//chrome/browser/android:tabs_public" ]
++  }
++
++  if (is_mac) {
++    deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
+   }
+ 
+   if (!is_android) {
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -19,6 +19,12 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#include "content/public/browser/security_principal.h"
++#endif
++
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
+ #include "chrome/browser/browser_about_handler.h"
+@@ -647,6 +653,19 @@
+                     : tab_util::GetSiteInstanceForNewTab(
+                           params.browser->GetProfile(), url);
+ 
++#if BUILDFLAG(IS_MAC)
++  if (!params.opener && params.disposition == WindowOpenDisposition::kNewPopup &&
++      PhSidebarTab::From(params.source_contents)) {
++    const auto& partition = params.source_contents->GetPrimaryMainFrame()
++                                ->GetSiteInstance()->GetSecurityPrincipal()
++                                .GetStoragePartitionConfig();
++    if (!partition.is_default()) {
++      initial_site_instance_for_new_contents =
++          content::SiteInstance::CreateForFixedStoragePartition(
++              params.browser->GetProfile(), url, partition);
++    }
++  }
++#endif
+   WebContents::CreateParams create_params(
+       params.browser->GetProfile(), initial_site_instance_for_new_contents);
+   create_params.main_frame_name = params.frame_name;
+@@ -874,6 +893,25 @@
+     }
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // Keep site-opened windows in the app's partition. The browser's own
++  // new-tab and new-window commands continue to open ordinary web tabs.
++  const auto* sidebar_source = PhSidebarTab::From(params->source_contents);
++  if (sidebar_source && sidebar_source->entry != "service:home" &&
++      (params->is_renderer_initiated || params->contents_to_insert ||
++       ui::PageTransitionCoreTypeIs(params->transition, ui::PAGE_TRANSITION_LINK))) {
++    switch (params->disposition) {
++      case WindowOpenDisposition::kNewForegroundTab:
++      case WindowOpenDisposition::kNewBackgroundTab:
++      case WindowOpenDisposition::kNewWindow:
++      case WindowOpenDisposition::kNewSplitView:
++        params->disposition = WindowOpenDisposition::kNewPopup;
++        break;
++      default:
++        break;
++    }
++  }
++#endif
+   // If no source WebContents was specified, we use the selected one from the
+   // target browser. This must happen before GetBrowserAndTabForDisposition()
+   // has a chance to replace |params->browser| with another one, but after the
+@@ -1125,6 +1163,14 @@
+   }
+ 
+   if (tab_to_insert) {
++#if BUILDFLAG(IS_MAC)
++    if (sidebar_source && sidebar_source->entry != "service:home" &&
++        params->disposition == WindowOpenDisposition::kNewPopup &&
++        params->source_contents) {
++      PhSidebarTab::Mark(tab_to_insert->GetContents(), sidebar_source->entry,
++                         sidebar_source->pharmacy);
++    }
++#endif
+     // Save data needed for link capturing into apps that cannot otherwise be
+     // inferred later in the navigation. These are only needed when the
+     // navigation happens in a different tab to the link click.
+--- a/chrome/browser/ui/sessions/BUILD.gn
++++ b/chrome/browser/ui/sessions/BUILD.gn
+@@ -33,4 +33,8 @@
+   if (use_ozone) {
+     deps += [ "//ui/ozone" ]
+   }
++  if (is_mac) {
++    deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++  }
++
+ }
+--- a/chrome/browser/ui/sessions/session_service_browser_helper.cc
++++ b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/sessions/session_service_browser_helper.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ 
+ #include "base/check_deref.h"
+ #include "base/time/time.h"
+@@ -91,6 +97,11 @@
+   switch (change.type()) {
+     case TabStripModelChange::kInserted: {
+       for (const auto& contents : change.GetInsert()->contents) {
++#if BUILDFLAG(IS_MAC)
++        if (PhSidebarTab::From(contents.contents)) {
++          continue;
++        }
++#endif
+         sessions::SessionTabHelper::FromWebContents(contents.contents)
+             ->SetWindowID(session_id_);
+ 
+@@ -109,6 +120,11 @@
+     }
+     case TabStripModelChange::kRemoved: {
+       for (const auto& contents : change.GetRemove()->contents) {
++#if BUILDFLAG(IS_MAC)
++        if (PhSidebarTab::From(contents.contents)) {
++          continue;
++        }
++#endif
+         SessionServiceBase* service = GetSessionService();
+         if (service &&
+             TabRemoveReasonUtils::WillDeleteTab(contents.remove_reason)) {
+@@ -133,6 +149,11 @@
+     }
+     case TabStripModelChange::kReplaced: {
+       auto* replace = change.GetReplace();
++#if BUILDFLAG(IS_MAC)
++      if (PhSidebarTab::From(replace->new_contents)) {
++        break;
++      }
++#endif
+       SessionServiceBase* session_service = GetSessionService();
+       if (session_service) {
+         session_service->TabClosing(replace->old_contents);
+@@ -162,6 +183,11 @@
+       break;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (PhSidebarTab::From(selection.new_contents)) {
++    return;
++  }
++#endif
+   if (!selection.active_tab_changed()) {
+     return;
+   }
+@@ -299,6 +325,12 @@
+            tab_strip_model_->GetTabAtIndex(index));
+        it != tab_strip_model_->end(); ++it) {
+     content::WebContents* web_contents = it->GetContents();
++#if BUILDFLAG(IS_MAC)
++    if (PhSidebarTab::From(web_contents)) {
++      ++current_index;
++      continue;
++    }
++#endif
+     if (web_contents) {
+       SessionID tab_id = sessions::SessionTabHelper::IdForTab(web_contents);
+       if (service) {
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -435,6 +435,9 @@
+       "//components/web_modal",
+       "//components/webapps/common",
+     ]
++    if (is_mac) {
++      deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++    }
+   }
+ 
+   source_set("tabs") {
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -40,6 +40,10 @@
+ #include "base/trace_event/trace_event.h"
+ #include "base/types/pass_key.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
+@@ -4655,7 +4659,15 @@
+     }
+ 
+     for (int i = 0; i < count(); ++i) {
++#if BUILDFLAG(IS_MAC)
++      if (PhSidebarTab::From(GetWebContentsAt(i))) {
++        continue;
++      }
++#endif
+       mru_cycle_list_.push_back(i);
++    }
++    if (mru_cycle_list_.empty()) {
++      return;
+     }
+ 
+     std::sort(mru_cycle_list_.begin(), mru_cycle_list_.end(),
+@@ -4708,6 +4720,11 @@
+   int index = (start_index + count() + delta) % count();
+ 
+   auto is_tab_invalid = [this, &focused_group](int i) {
++#if BUILDFLAG(IS_MAC)
++    if (PhSidebarTab::From(GetWebContentsAt(i))) {
++      return true;
++    }
++#endif
+     // Do not select the tab if it is in a collapsed group.
+     if (IsTabCollapsed(i)) {
+       return true;
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -757,6 +757,12 @@
+ 
+ source_set("browser_view") {
+   sources = [ "browser_view.cc" ]
++  if (is_mac) {
++    sources += [
++      "ph_sidebar_view.cc",
++      "ph_sidebar_view.h",
++    ]
++  }
+   public_deps = [ ":browser_view_header" ]
+   deps = [
+     ":app_menu_button",
+@@ -1028,6 +1034,18 @@
+       "//ui/native_theme",
+     ]
+   }
++  if (is_mac) {
++    deps += [
++      "//chrome/browser/ui:ph_sidebar_tab",
++      "//components/favicon/content",
++      "//components/ph_activation",
++      "//components/ph_activation:resources",
++      "//ui/accessibility:ax_enums_mojo",
++      "//ui/base/metadata",
++      "//ui/menus",
++    ]
++  }
++
+ }
+ 
+ source_set("browser_view_layout_params") {
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++
++
+ 
+ #include <stdint.h>
+ 
+@@ -38,6 +40,10 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/ph_sidebar_view.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/actor/ui/actor_overlay_web_view.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+@@ -441,6 +447,17 @@
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_MAC)
++PhSidebarView* FindPhSidebar(BrowserView* window) {
++  for (const auto& child : window->children()) {
++    if (auto* sidebar = views::AsViewClass<PhSidebarView>(child.get())) {
++      return sidebar;
++    }
++  }
++  return nullptr;
++}
++#endif
++
+ // The visible height of the shadow above the tabs. Clicks in this area are
+ // treated as clicks to the frame, rather than clicks to the tab.
+ const int kTabShadowSize = 2;
+@@ -1282,6 +1299,11 @@
+   main_shadow_overlay_ = nullptr;
+   window_scrim_view_ = nullptr;
+   side_panel_content_transition_scrim_view_ = nullptr;
++#if BUILDFLAG(IS_MAC)
++  if (auto* sidebar = FindPhSidebar(this)) {
++    RemoveChildViewT(sidebar);
++  }
++#endif
+   vertical_tab_strip_region_view_ = nullptr;
+   vertical_tab_strip_background_blur_backdrop_ = nullptr;
+   organizer_tray_ = nullptr;
+@@ -5246,6 +5268,11 @@
+ }
+ 
+ void BrowserView::GetAccessiblePanes(std::vector<views::View*>* panes) {
++#if BUILDFLAG(IS_MAC)
++  if (auto* sidebar = FindPhSidebar(this); sidebar && sidebar->GetVisible()) {
++    panes->push_back(sidebar);
++  }
++#endif
+   // This should be in the order of pane traversal of the panes using F6
+   // (Windows) or Ctrl+Back/Forward (Chrome OS).  If one of these is
+   // invisible or has no focusable children, it will be automatically
+@@ -5935,6 +5962,42 @@
+   layout_views.web_app_window_title = web_app_window_title_;
+   layout_views.horizontal_tab_strip_region_view =
+       horizontal_tab_strip_region_view_;
++#if BUILDFLAG(IS_MAC)
++  if (browser_->GetProfile()->IsRegularProfile() &&
++      (GetIsNormalType() ||
++       browser_->GetType() == BrowserWindowInterface::TYPE_POPUP)) {
++    auto dim_tab_strips = base::BindRepeating(
++        [](BrowserView* browser_view, bool active) {
++          for (auto* strip :
++               {static_cast<views::View*>(
++                    browser_view->horizontal_tab_strip_region_view_.get()),
++                static_cast<views::View*>(
++                    browser_view->vertical_tab_strip_region_view_.get())}) {
++            if (!strip) {
++              continue;
++            }
++            if (active && !strip->layer()) {
++              strip->SetPaintToLayer();
++              strip->layer()->SetFillsBoundsOpaquely(false);
++            }
++            if (strip->layer()) {
++              strip->layer()->SetOpacity(active ? 0.65f : 1.0f);
++            }
++          }
++        },
++        base::Unretained(this));
++    auto catalog = std::make_unique<views::View>();
++    catalog->SetUseDefaultFillLayout(true);
++    catalog->SetPaintToLayer();
++    catalog->layer()->SetFillsBoundsOpaquely(false);
++    catalog->SetVisible(false);
++    layout_views.ph_sidebar_logo = AddChildView(PhSidebarView::CreateLogo());
++    layout_views.ph_sidebar = AddChildView(std::make_unique<PhSidebarView>(
++        this, layout_views.ph_sidebar_logo, catalog.get(),
++        std::move(dim_tab_strips)));
++    layout_views.ph_app_catalog = AddChildView(std::move(catalog));
++  }
++#endif
+   layout_views.vertical_tab_strip_region_view = vertical_tab_strip_region_view_;
+   layout_views.vertical_tab_strip_background_blur_backdrop =
+       vertical_tab_strip_background_blur_backdrop_;
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout.h
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout.h
+@@ -67,6 +67,9 @@
+   raw_ptr<views::View> top_container = nullptr;
+   raw_ptr<WebAppFrameToolbarView> web_app_frame_toolbar = nullptr;
+   raw_ptr<views::Label> web_app_window_title = nullptr;
++  raw_ptr<views::View> ph_sidebar = nullptr;
++  raw_ptr<views::View> ph_sidebar_logo = nullptr;
++  raw_ptr<views::View> ph_app_catalog = nullptr;
+   raw_ptr<TabStripRegionView> horizontal_tab_strip_region_view = nullptr;
+   raw_ptr<VerticalTabStripRegionView> vertical_tab_strip_region_view = nullptr;
+   raw_ptr<VerticalTabStripBackgroundBlurBackdrop>
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -816,6 +816,9 @@
+   const int height = toolbar_size.height() + bookmark_bar_size.height() +
+                      infobar_container_size.height() + contents_size.height();
+ 
++  if (IsParentedToAndVisible(views().ph_sidebar, views().browser_view)) {
++    width += views().ph_sidebar->GetPreferredSize().width();
++  }
+   return gfx::Size(width, height);
+ }
+ 
+@@ -1567,6 +1570,27 @@
+     }
+   }
+ 
++  if (IsParentedToAndVisible(views().ph_sidebar, views().browser_view)) {
++    const gfx::Rect window = browser_params.visual_client_area;
++    const int page_top = std::clamp(contents_layout.bounds.y(), window.y(),
++                                    window.bottom());
++    const int caption_bottom = std::min(
++        page_top, window.y() + gfx::ToCeiledSize(
++            browser_params.leading_exclusion.ContentWithPadding()).height());
++    const int width = views().ph_sidebar->GetPreferredSize().width();
++    layout.AddChild(views().ph_sidebar,
++                    gfx::Rect(window.x(), page_top, width,
++                              window.bottom() - page_top));
++    layout.AddChild(views().ph_sidebar_logo,
++                    gfx::Rect(window.x(), caption_bottom, width,
++                              page_top - caption_bottom));
++    if (IsParentedToAndVisible(views().ph_app_catalog, views().browser_view)) {
++      layout.AddChild(views().ph_app_catalog,
++                      gfx::Rect(window.x(), page_top, window.width(),
++                                window.bottom() - page_top));
++    }
++  }
++
+   // Make final visual adjustments required for child views to paint.
+   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
+     const auto toolbar_bounds =
+@@ -1846,6 +1870,10 @@
+   layout_data_->window_state = delegate().GetBrowserWindowState();
+   layout_data_->tab_strip_type = delegate().GetTabStripType();
+   layout_data_->organizer_panel_animation = CalculateOrganizerPanelAnimation();
++  if (IsParentedToAndVisible(views().ph_sidebar, views().browser_view)) {
++    layout_data_->revised_params.InsetHorizontal(
++        views().ph_sidebar->GetPreferredSize().width(), /*leading=*/true);
++  }
+   layout_data_->horizontal_layout =
+       CalculateHorizontalLayout(layout_data_->revised_params);
+   layout_data_->vertical_tab_strip_animation =
+--- a/chrome/browser/ui/views/tabs/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/BUILD.gn
+@@ -226,6 +226,11 @@
+     "//ui/gfx/range",
+     "//ui/views",
+   ]
++  if (is_mac) {
++    sources += [ "ph_sidebar_tab_view.h" ]
++    deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++  }
++
+ }
+ 
+ source_set("tab") {
+--- a/chrome/browser/ui/views/tabs/common/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
+@@ -185,6 +185,10 @@
+     "//chrome/browser/ui/views/tabs/hovercard",
+     "//components/sessions",
+   ]
++  if (is_mac) {
++    deps += [ "//chrome/browser/ui:ph_sidebar_tab" ]
++  }
++
+ }
+ 
+ source_set("browser_tests") {
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ph_sidebar_tab.h"
++#endif
+ 
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+@@ -150,6 +156,14 @@
+ bool UnpinnedTabContainerView::LayoutManager::IsChildVisibleInContainer(
+     std::optional<tab_groups::TabGroupId> focused_group_id,
+     const views::View* child) const {
++#if BUILDFLAG(IS_MAC)
++  if (const auto* tab = views::AsViewClass<TabView>(child)) {
++    const auto* interface = tab->GetTabInterface();
++    if (interface && PhSidebarTab::From(interface->GetContents())) {
++      return false;
++    }
++  }
++#endif
+   if (!CanBeVisible(child)) {
+     return false;
+   }
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -40,15 +40,7 @@
+   int num_children = 0;
+   for (const auto* child :
+        UnpinnedTabContainerView().collection_node_->GetDirectChildren()) {
+-    bool should_show = true;
+-    if (focused_group_id.has_value()) {
+-      std::optional<tab_groups::TabGroupId> group_id =
+-          GetGroupIdForChild(child);
+-      if (group_id != focused_group_id.value()) {
+-        should_show = false;
+-      }
+-    }
+-    if (should_show) {
++    if (IsChildVisibleInContainer(focused_group_id, child)) {
+       num_children++;
+     }
+   }
+--- a/chrome/browser/ui/views/tabs/tab_container.cc
++++ b/chrome/browser/ui/views/tabs/tab_container.cc
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/tabs/tab_container.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/tabs/ph_sidebar_tab_view.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -1689,6 +1695,11 @@
+ }
+ 
+ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
++#if BUILDFLAG(IS_MAC)
++  if (IsPhSidebarTab(tab)) {
++    return false;
++  }
++#endif
+   // Detached tabs should always be invisible (as they close).
+   if (tab->detached()) {
+     return false;
+--- a/chrome/browser/ui/views/tabs/tab_strip_layout_helper.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip_layout_helper.cc
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/tabs/tab_strip_layout_helper.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/tabs/ph_sidebar_tab_view.h"
++#endif
+ 
+ #include <algorithm>
+ #include <optional>
+@@ -259,6 +265,9 @@
+           : std::nullopt;
+ 
+   std::vector<TabWidthConstraints> tab_widths;
++#if BUILDFLAG(IS_MAC)
++  std::vector<int> sidebar_slots;
++#endif
+   for (int i = 0; i < static_cast<int>(slots_.size()); i++) {
+     auto active =
+         (i == active_tab_slot_index || i == active_split_tab_slot_index)
+@@ -277,10 +286,23 @@
+         TabLayoutState(open, pinned, active, slots_[i].view->split());
+     TabSizeInfo size_info = slots_[i].view->GetTabSizeInfo();
+ 
++#if BUILDFLAG(IS_MAC)
++    if (IsPhSidebarTab(views::AsViewClass<const Tab>(slots_[i].view))) {
++      sidebar_slots.push_back(i);
++      continue;
++    }
++#endif
+     tab_widths.emplace_back(state, size_info);
+   }
+ 
+-  return CalculateTabBounds(tab_widths, available_width);
++  auto result = CalculateTabBounds(tab_widths, available_width);
++#if BUILDFLAG(IS_MAC)
++  for (const int index : sidebar_slots) {
++    const int x = index == 0 ? 0 : result.first[index - 1].right();
++    result.first.insert(result.first.begin() + index, gfx::Rect(x, 0, 0, 0));
++  }
++#endif
++  return result;
+ }
+ 
+ int TabStripLayoutHelper::GetSlotIndexForExistingTab(int model_index) const {
+--- a/components/sessions/core/live_tab_context.h
++++ b/components/sessions/core/live_tab_context.h
+@@ -47,6 +47,8 @@
+   virtual int GetSelectedIndex() const = 0;
+   virtual std::string GetAppName() const = 0;
+   virtual std::string GetUserTitle() const = 0;
++  // Whether closing the window should persist this tab for restoration.
++  virtual bool IncludeInClosedWindow(int index) const { return true; }
+   virtual LiveTab* GetLiveTabAt(int index) const = 0;
+   virtual LiveTab* GetActiveLiveTab() const = 0;
+   // Selects a restored tab once batches and splits have been reconstructed.
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -323,7 +323,14 @@
+   window->user_title = context->GetUserTitle();
+   window->extra_data = context->GetExtraDataForWindow();
+ 
++  int excluded_before_selection = 0;
+   for (int tab_index = 0; tab_index < context->GetTabCount(); ++tab_index) {
++    if (!context->IncludeInClosedWindow(tab_index)) {
++      if (tab_index <= window->selected_tab_index) {
++        ++excluded_before_selection;
++      }
++      continue;
++    }
+     auto tab = std::make_unique<Tab>();
+     PopulateTab(tab.get(), tab_index, context,
+                 context->GetLiveTabAt(tab_index));
+@@ -360,8 +367,9 @@
+     return std::nullopt;
+   }
+ 
+-  window->selected_tab_index = std::min(
+-      static_cast<int>(window->tabs.size() - 1), window->selected_tab_index);
++  window->selected_tab_index = std::clamp(
++      window->selected_tab_index - excluded_before_selection, 0,
++      static_cast<int>(window->tabs.size() - 1));
+   const SessionID id = window->id;
+   if (!AddEntry(std::move(window), /*notify=*/true, /*to_front=*/true)) {
+     return std::nullopt;
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -5807,6 +5807,12 @@
+       // as long as they preserve the guest's StoragePartition.
+       site_instance =
+           SiteInstance::CreateForGuest(GetBrowserContext(), partition_config);
++#if BUILDFLAG(IS_MAC)
++    } else if (source_site_instance->IsFixedStoragePartition() &&
++               partition_config.partition_domain() == "phsidebar") {
++      site_instance = SiteInstance::CreateForFixedStoragePartition(
++          GetBrowserContext(), params.target_url, partition_config);
++#endif
+     } else {
+       site_instance = SiteInstance::Create(GetBrowserContext());
+     }

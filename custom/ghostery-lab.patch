@@ -1,0 +1,154 @@
+--- /dev/null
++++ b/chrome/browser/extensions/ph_ghostery_lab.h
+@@ -0,0 +1,42 @@
++#ifndef CHROME_BROWSER_EXTENSIONS_PH_GHOSTERY_LAB_H_
++#define CHROME_BROWSER_EXTENSIONS_PH_GHOSTERY_LAB_H_
++
++#include "base/command_line.h"
++#include "base/files/file_util.h"
++#include "base/version.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "base/apple/bundle_locations.h"
++#endif
++
++namespace extensions::ph_ghostery {
++
++inline constexpr char kId[] = "gachnfhfheonlkffccfmjgfcolgclbkf";
++inline constexpr char kVersion[] = "10.6.14";
++
++#if BUILDFLAG(IS_MAC)
++inline std::string BundledVersion() {
++  const auto path = base::apple::OuterBundlePath().AppendASCII(
++      "Contents/Resources/ph-ghostery.version");
++  std::string version;
++  if (base::ReadFileToStringWithMaxSize(path, &version, 32) &&
++      base::Version(version).IsValid()) {
++    return version;
++  }
++  return {};
++}
++#endif
++
++inline bool IsLabEnabled() {
++#if BUILDFLAG(IS_MAC)
++  return !BundledVersion().empty() ||
++         base::CommandLine::ForCurrentProcess()->HasSwitch("ph-ghostery-lab");
++#else
++  return false;
++#endif
++}
++
++}  // namespace extensions::ph_ghostery
++
++#endif  // CHROME_BROWSER_EXTENSIONS_PH_GHOSTERY_LAB_H_
+--- a/chrome/browser/extensions/external_provider_impl.cc
++++ b/chrome/browser/extensions/external_provider_impl.cc
+@@ -39,6 +39,7 @@
+ #include "chrome/browser/extensions/external_pref_loader.h"
+ #include "chrome/browser/extensions/forced_extensions/install_stage_tracker_factory.h"
+ #include "chrome/browser/extensions/initial_external_extension_loader.h"
++#include "chrome/browser/extensions/ph_ghostery_lab.h"
+ #include "chrome/browser/policy/profile_policy_connector.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profiles_state.h"
+@@ -91,6 +92,10 @@
+ #include "chrome/browser/extensions/preinstalled_extensions.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "base/apple/bundle_locations.h"
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/extensions/external_registry_loader_win.h"
+ #endif
+@@ -126,6 +131,24 @@
+ }
+ 
+ #endif  // BUILDFLAG(IS_CHROMEOS)
++
++#if BUILDFLAG(IS_MAC)
++class PhGhosteryLabLoader final : public ExternalLoader {
++ public:
++  void StartLoading() override {
++    const auto crx_path = base::apple::OuterBundlePath().AppendASCII(
++        "Contents/Resources/ph-ghostery.crx");
++    base::DictValue extension;
++    extension.Set(ExternalProviderImpl::kExternalCrx, crx_path.AsUTF8Unsafe());
++    const auto version = ph_ghostery::BundledVersion();
++    extension.Set(ExternalProviderImpl::kExternalVersion,
++                  version.empty() ? ph_ghostery::kVersion : version);
++    base::DictValue prefs;
++    prefs.Set(ph_ghostery::kId, std::move(extension));
++    LoadFinished(std::move(prefs));
++  }
++};
++#endif  // BUILDFLAG(IS_MAC)
+ 
+ }  // namespace
+ 
+@@ -882,6 +905,19 @@
+ 
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+   if (!profile->GetPrefs()->GetBoolean(pref_names::kBlockExternalExtensions)) {
++#if BUILDFLAG(IS_MAC)
++    if (ph_ghostery::IsLabEnabled() && profile->IsRegularProfile()) {
++      // Trust this browser-bundled extension, retaining the ordinary CRX
++      // installer, signature verifier, and extension management policies.
++      auto ph_provider = std::make_unique<ExternalProviderImpl>(
++          service, base::MakeRefCounted<PhGhosteryLabLoader>(), profile,
++          ManifestLocation::kExternalPref, ManifestLocation::kInvalidLocation,
++          Extension::WAS_INSTALLED_BY_DEFAULT);
++      ph_provider->set_auto_acknowledge(true);
++      ph_provider->set_install_immediately(true);
++      provider_list->push_back(std::move(ph_provider));
++    }
++#endif  // BUILDFLAG(IS_MAC)
+ #if BUILDFLAG(IS_LINUX)
+     provider_list->push_back(std::make_unique<ExternalProviderImpl>(
+         service,
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/component_loader.h"
++
++#include "chrome/browser/extensions/ph_ghostery_lab.h"
+ 
+ #include <optional>
+ #include <string>
+@@ -740,7 +742,9 @@
+ 
+   if (!skip_session_components) {
+     AddWebStoreApp();
+-    AddUBlock();
++    if (!ph_ghostery::IsLabEnabled()) {
++      AddUBlock();
++    }
+     AddExtstoreFixups();
+ #if BUILDFLAG(IS_CHROMEOS)
+     AddChromeApp();
+--- a/chrome/browser/extensions/extension_management.cc
++++ b/chrome/browser/extensions/extension_management.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/extension_management.h"
++
++#include "chrome/browser/extensions/ph_ghostery_lab.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -709,6 +711,9 @@
+ 
+ ExtensionIdSet ExtensionManagement::GetForcePinnedList() const {
+   ExtensionIdSet force_pinned_list;
++  if (ph_ghostery::IsLabEnabled() && profile_->IsRegularProfile()) {
++    force_pinned_list.insert(ph_ghostery::kId);
++  }
+   for (const auto& entry : settings_by_id_) {
+     if (entry.second->toolbar_pin == ManagedToolbarPinMode::kForcePinned) {
+       force_pinned_list.insert(entry.first);

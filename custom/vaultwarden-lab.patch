@@ -1,0 +1,59 @@
+--- a/chrome/browser/extensions/external_provider_impl.cc
++++ b/chrome/browser/extensions/external_provider_impl.cc
+@@ -108,6 +108,33 @@
+ namespace extensions {
+ namespace {
+ 
++#if BUILDFLAG(IS_MAC)
++class PhBitwardenLabLoader final : public ExternalLoader {
++ public:
++  explicit PhBitwardenLabLoader(base::FilePath directory)
++      : directory_(std::move(directory)) {}
++
++  void StartLoading() override {
++    base::DictValue prefs;
++    std::string version;
++    const auto crx = directory_.AppendASCII("ph-bitwarden.crx");
++    if (base::ReadFileToStringWithMaxSize(
++            directory_.AppendASCII("ph-bitwarden.version"), &version, 32) &&
++        base::Version(version).IsValid() && base::PathExists(crx)) {
++      base::DictValue extension;
++      extension.Set(ExternalProviderImpl::kExternalCrx, crx.AsUTF8Unsafe());
++      extension.Set(ExternalProviderImpl::kExternalVersion, version);
++      // Chromium validates the CRX signature against this expected ID.
++      prefs.Set("nngceckbapebfimnlniiiahkandclblb", std::move(extension));
++    }
++    LoadFinished(std::move(prefs));
++  }
++
++ private:
++  const base::FilePath directory_;
++};
++#endif  // BUILDFLAG(IS_MAC)
++
+ using ::base::i18n::LanguageTag;
+ using ::base::i18n::LanguageTagConverter;
+ 
+@@ -972,6 +999,22 @@
+       Extension::FROM_WEBSTORE | Extension::WAS_INSTALLED_BY_DEFAULT));
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  const auto* command = base::CommandLine::ForCurrentProcess();
++  const auto lab_dir = command->GetSwitchValuePath("user-data-dir");
++  if (command->HasSwitch("ph-activation-demo") && lab_dir.IsAbsolute() &&
++      !profile->GetPrefs()->GetBoolean(pref_names::kBlockExternalExtensions) &&
++      profile->IsRegularProfile() && profile->GetPath().DirName() == lab_dir) {
++    auto lab_provider = std::make_unique<ExternalProviderImpl>(
++        service, base::MakeRefCounted<PhBitwardenLabLoader>(lab_dir), profile,
++        ManifestLocation::kExternalPref, ManifestLocation::kInvalidLocation,
++        Extension::WAS_INSTALLED_BY_DEFAULT);
++    lab_provider->set_auto_acknowledge(true);
++    lab_provider->set_install_immediately(true);
++    provider_list->push_back(std::move(lab_provider));
++  }
++#endif  // BUILDFLAG(IS_MAC)
++
+   std::unique_ptr<ExternalProviderImpl> drive_migration_provider(
+       new ExternalProviderImpl(
+           service,

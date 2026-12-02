@@ -1,0 +1,215 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1476,6 +1476,10 @@
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
+     "//ui/webui/tracked_element",
+   ]
++
++  if (is_mac) {
++    deps += [ "//components/ph_activation" ]
++  }
+ 
+   if (enable_webui_ntp) {
+     deps += [
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -54,6 +54,11 @@
+ #include "chrome/browser/metrics/expired_histograms_array.h"
+ #include "chrome/browser/metrics/shutdown_watcher_helper.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "components/ph_activation/activation_service.h"
++#include "content/public/browser/page_navigator.h"
++#endif
+ #include "chrome/browser/performance_manager/public/chrome_browser_main_extra_parts_performance_manager.h"
+ #include "chrome/browser/performance_monitor/chrome_browser_main_extra_parts_performance_monitor.h"
+ #include "chrome/browser/policy/chrome_browser_policy_connector.h"
+@@ -1704,6 +1709,26 @@
+ 
+ void ChromeBrowserMainParts::PreBrowserStart() {
+   TRACE_EVENT0("startup", "ChromeBrowserMainParts::PreBrowserStart");
++#if BUILDFLAG(IS_MAC)
++  ph_activation::ActivationService::Initialize(
++      g_browser_process->local_state(),
++      g_browser_process->system_network_context_manager()->GetSharedURLLoaderFactory(),
++      base::BindRepeating([] {
++        auto* browser = GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
++        if (!browser || !browser->GetProfile()->IsRegularProfile() ||
++            !browser->GetTabStripModel()) {
++          return;
++        }
++        auto* contents = browser->GetTabStripModel()->GetActiveWebContents();
++        if (contents && contents->GetLastCommittedURL().host() != ph_activation::kHost) {
++          contents->OpenURL(content::OpenURLParams(
++              GURL(ph_activation::kUrl), content::Referrer(),
++              WindowOpenDisposition::kNewForegroundTab,
++              ui::PAGE_TRANSITION_AUTO_TOPLEVEL, false), {});
++        }
++      }),
++      user_data_dir_.AppendASCII("ph-configuration.json"));
++#endif
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PreBrowserStart();
+   }
+@@ -2207,6 +2232,9 @@
+ }
+ 
+ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
++#if BUILDFLAG(IS_MAC)
++  ph_activation::ActivationService::Shutdown();
++#endif
+   TRACE_EVENT_END("toplevel", perfetto::Track::FromPointer(this));
+   TRACE_EVENT0("startup", "ChromeBrowserMainParts::PostMainMessageLoopRun");
+ #if BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -166,6 +166,7 @@
+     "//components/metrics/demographics",
+     "//components/network_time",
+     "//components/ntp_tiles:pref_names",
++    "//components/ph_activation",
+     "//components/omnibox/browser",
+     "//components/on_device_translation/buildflags",
+     "//components/optimization_guide/core:features",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -18,6 +18,10 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "components/ph_activation/activation_service.h"
++#endif
+ #include "chrome/browser/about_flags.h"
+ #include "chrome/browser/accessibility/accessibility_labels_service.h"
+ #include "chrome/browser/accessibility/invert_bubble_prefs.h"
+@@ -1717,6 +1721,9 @@
+ }
+ 
+ void RegisterLocalState(PrefRegistrySimple* registry) {
++#if BUILDFLAG(IS_MAC)
++  ph_activation::ActivationService::RegisterPrefs(registry);
++#endif
+   // Call outs to individual subsystems that register Local State (browser-wide)
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+   // keep this list alphabetized.
+--- a/chrome/browser/ui/startup/BUILD.gn
++++ b/chrome/browser/ui/startup/BUILD.gn
+@@ -259,6 +259,7 @@
+       "//chrome/browser/ui/waap:manager",
+       "//chrome/browser/ui/waap:window_metrics_manager",
+       "//chrome/browser/ui/webui/settings",
++      "//components/ph_activation",
+       "//chrome/browser/ui/webui/whats_new",
+       "//chrome/browser/web_applications",
+       "//chrome/common",
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -18,6 +18,10 @@
+ #include "base/supports_user_data.h"
+ #include "base/version.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "components/ph_activation/activation_service.h"
++#endif
+ #include "chrome/browser/apps/platform_apps/install_chrome_app.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+@@ -649,7 +653,20 @@
+   bool no_first_run =
+       base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kNoFirstRun);
+   if (!is_incognito_or_guest && !no_first_run) {
+-    if (!profile_->GetPrefs()->GetBoolean(prefs::kHeliumDidOnboarding)) {
++    bool show_helium_onboarding = true;
++#if BUILDFLAG(IS_MAC)
++    if (auto* activation = ph_activation::ActivationService::Get();
++        activation && profile_->IsRegularProfile()) {
++      show_helium_onboarding = activation->ShouldShowOnStartup();
++      if (process_startup == chrome::startup::IsProcessStartup::kYes &&
++          show_helium_onboarding) {
++        UrlsToTabs({GURL(ph_activation::kUrl)}, &tabs);
++        return {tabs, LaunchResult::kWithGivenUrls};
++      }
++    }
++#endif
++    if (show_helium_onboarding &&
++        !profile_->GetPrefs()->GetBoolean(prefs::kHeliumDidOnboarding)) {
+       UrlsToTabs({GURL(chrome::kHeliumSetupURL)}, &tabs);
+       return {tabs, LaunchResult::kWithGivenUrls};
+     }
+@@ -737,7 +754,20 @@
+     // Note that URLs from preferences are explicitly meant to override showing
+     // the NTP.
+     if (prefs_tabs_originally_empty) {
+-      AppendTabs(provider.GetNewTabPageTabs(*command_line_, profile_), &tabs);
++      auto new_tabs = provider.GetNewTabPageTabs(*command_line_, profile_);
++#if BUILDFLAG(IS_MAC)
++      if (auto* activation = ph_activation::ActivationService::Get();
++          activation && profile_->IsRegularProfile() &&
++          process_startup == chrome::startup::IsProcessStartup::kYes &&
++          !no_first_run && !activation->ShouldShowOnStartup()) {
++        for (auto& tab : new_tabs) {
++          if (tab.url == chrome::ChromeUINewTabURLAsGURL()) {
++            tab.url = GURL(ph_activation::kHomeUrl);
++          }
++        }
++      }
++#endif
++      AppendTabs(new_tabs, &tabs);
+     }
+   }
+ 
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -101,6 +101,10 @@
+     "//ui/webui:buildflags",
+   ]
+ 
++  if (is_mac) {
++    deps += [ "//chrome/browser/ui/webui/ph_activation" ]
++  }
++
+   if (is_win || is_chromeos) {
+     deps += [ "//chrome/browser/ui/webui/signin:inline_login" ]
+   }
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -7,6 +7,10 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/webui/ph_activation/activation_ui.h"
++#endif
+ #include "chrome/browser/browser_actuator/internals/browser_actuator_internals_ui.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
+ #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_ui.h"
+@@ -497,6 +501,10 @@
+   map.AddWebUIConfig(std::make_unique<DefaultBrowserModalUIConfig>());
+   map.AddWebUIConfig(std::make_unique<ManagedUserProfileNoticeUIConfig>());
+   map.AddWebUIConfig(std::make_unique<HeliumOnboardingPageConfig>());
++#if BUILDFLAG(IS_MAC)
++  map.AddWebUIConfig(std::make_unique<ph_activation::ActivationUIConfig>());
++  map.AddWebUIConfig(std::make_unique<ph_activation::HomeUIConfig>());
++#endif
+   map.AddWebUIConfig(std::make_unique<ProfileCustomizationUIConfig>());
+   map.AddWebUIConfig(std::make_unique<ProfilePickerUIConfig>());
+   map.AddWebUIConfig(std::make_unique<SigninErrorUIConfig>());
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -509,6 +509,11 @@
+       ]
+     }
+ 
++    if (is_mac) {
++      sources += [ "$root_gen_dir/components/ph_activation/ph_activation_resources.pak" ]
++      deps += [ "//components/ph_activation:resources" ]
++    }
++
+     if (is_win || is_mac || is_linux || is_chromeos || is_android) {
+       sources += [ "$root_gen_dir/chrome/management_resources.pak" ]
+       deps += [ "//chrome/browser/resources/management:resources" ]

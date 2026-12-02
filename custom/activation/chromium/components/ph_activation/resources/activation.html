@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Activation de votre espace ph</title>
+  <link rel="stylesheet" href="activation.css">
+  <script type="module" src="activation.js"></script>
+</head>
+<body>
+  <header><img src="ph.svg" alt="ph.fr" width="70" height="35"></header>
+  <main>
+    <p id="demo-mode" class="hint" hidden>Mode démo · Officine fictive</p>
+    <section id="activation" aria-labelledby="activation-title">
+      <h1 id="activation-title" tabindex="-1">Bienvenue chez ph.</h1>
+      <p class="lead">Votre pharmacie. Votre environnement sécurisé.</p>
+      <p>Retrouvez vos outils, vos services et votre protection au sein d’un espace conçu pour votre quotidien officinal.</p>
+      <form id="activation-form">
+        <label for="activation-code">Code d’activation</label>
+        <input id="activation-code" type="text" placeholder="4983-BF-73" maxlength="10"
+            aria-describedby="activation-help" autocapitalize="characters" spellcheck="false" autocomplete="off" required>
+        <p id="activation-help" class="hint">Saisissez le code d’activation communiqué par votre administrateur.</p>
+        <p id="activation-delay" class="hint" hidden></p>
+        <button id="activate" type="submit">Activer mon espace professionnel</button>
+      </form>
+    </section>
+
+    <section id="otp" aria-labelledby="otp-title" hidden>
+      <h1 id="otp-title" tabindex="-1">Vérification de sécurité</h1>
+      <p id="otp-help">Pour protéger votre pharmacie, nous avons envoyé un code de vérification au titulaire de votre compte, sur son téléphone se terminant par <strong id="masked-phone"></strong>.</p>
+      <p id="demo-otp-help" hidden>Depuis le dossier du laboratoire, lancez <code>bash lab.sh demo-sms</code> pour lire le SMS de test.</p>
+      <form id="otp-form">
+        <label for="otp-code">Code de vérification</label>
+        <input id="otp-code" type="text" inputmode="numeric" autocomplete="one-time-code"
+            aria-describedby="otp-help" pattern="[0-9]{6}" required>
+        <button id="verify" type="submit">Valider cet appareil</button>
+      </form>
+      <button id="resend" type="button" class="secondary">Renvoyer le SMS</button>
+      <p id="resend-delay" class="hint"></p>
+    </section>
+
+    <section id="preparing" aria-labelledby="preparing-title" hidden>
+      <h1 id="preparing-title" tabindex="-1">Nous préparons votre environnement</h1>
+      <ul class="progress" aria-live="polite">
+        <li id="activation-progress">Activation de votre appareil.</li>
+        <li>Rattachement à votre pharmacie.</li>
+      </ul>
+      <button id="retry" type="button" class="secondary" hidden>Réessayer</button>
+    </section>
+
+    <section id="ready" aria-labelledby="ready-title" hidden>
+      <h1 id="ready-title" tabindex="-1">Votre espace ph est prêt.</h1>
+      <p>Bienvenue dans votre nouvel environnement professionnel.</p>
+      <div id="organization" hidden>
+        <p id="pharmacy"></p>
+        <ul id="groups"></ul>
+      </div>
+      <button id="open-space" type="button">Accéder à mon espace</button>
+    </section>
+
+    <section id="revoked" aria-labelledby="revoked-title" hidden>
+      <h1 id="revoked-title" tabindex="-1">Votre espace professionnel n’est plus activé.</h1>
+      <p>Contactez votre administrateur pour réactiver cet appareil.</p>
+      <button id="reactivate" type="button">Réactiver cet appareil</button>
+    </section>
+
+    <p id="feedback" role="status" aria-live="polite" hidden></p>
+    <button id="recover-key" type="button" class="secondary" hidden>Réactiver avec un nouveau code</button>
+  </main>
+  <footer>Conçu pour les pharmaciens. <a id="continue" href="chrome://newtab/">Continuer à naviguer</a></footer>
+</body>
+</html>

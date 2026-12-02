@@ -38,12 +38,13 @@ ___helium_setup_presetup() {
 }
 
 ___helium_setup() {
-    ___helium_setup_presetup "$@"
+    ___helium_setup_presetup "$@" || return
 
-    "$_root_dir/devutils/update_patches.sh" merge
+    "$_root_dir/devutils/update_patches.sh" merge || return
 
-    cd "$_src_dir"
-    quilt push -a --refresh
+    cd "$_src_dir" || return
+    quilt push -a --refresh || return
+    helium_custom || return
 
     gn_gen --export-compile-commands
 }
@@ -116,23 +117,130 @@ ___helium_build() {
     if [ -n "${SISO_REAPI_ADDRESS:-}" ]; then
         configure_siso || return
     fi
-    helium_build -k 0 "${siso_flags[@]}" "$@"
+    helium_custom || return
+    helium_build -k 0 "${siso_flags[@]}" "$@" || return
+    if [[ ${argv[(Ie)-n]} -ne 0 || ${siso_flags[(Ie)-n]} -ne 0 ]]; then
+        return 0
+    fi
+    ___helium_build_ghostery
 }
 
+___helium_prepare_dev_app() (
+    local source_app="$1" dev_app="$2"
+    local lab_extension="${3:-}" extension_version="${4:-}"
+    local seal=Contents/_CodeSignature/CodeResources
+    local lock="$_out_dir/.ph.lock"
+    local name_file="$_root_dir/custom/product_name.txt"
+    local product_dir=ph
+    local display_name
+    display_name=$(<"$name_file") || return
+    if [[ ! -x "$source_app/Contents/MacOS/Helium" ]]; then
+        echo "Helium.app is missing from $_out_dir. Run 'he build' first." >&2
+        return 1
+    fi
+    zmodload zsh/system && : >> "$lock" && zsystem flock -t 20 "$lock" || return
+    if [[ -x "$dev_app/Contents/MacOS/Helium" && -f "$dev_app/$seal" &&
+          ! "$name_file" -nt "$dev_app/Contents/Info.plist" &&
+          "$(/usr/bin/plutil -extract CrProductDirName raw -o - "$dev_app/Contents/Info.plist" 2>/dev/null)" == "$product_dir" ]]; then
+        local changed
+        # Incremental builds can replace nested frameworks or locale packs only.
+        changed=$(/usr/bin/find "$source_app" -newer "$dev_app/$seal" -print -quit) || return
+        if [[ -z "$changed" ]] && { [[ -z "$lab_extension" ]] || {
+              cmp -s "$lab_extension" "$dev_app/Contents/Resources/ph-ghostery.crx" &&
+              [[ "$extension_version" = "$(<"$dev_app/Contents/Resources/ph-ghostery.version")" ]];
+            }; } &&
+            /usr/bin/codesign --verify --deep --strict "$dev_app" 2>/dev/null; then
+            return 0
+        fi
+    fi
+
+    local staging staged_app
+    staging=$(mktemp -d "$_out_dir/.ph.XXXXXXXX") || return
+    trap 'rm -rf -- "$staging"' EXIT
+    staged_app="$staging/ph.app"
+
+    /bin/cp -cR "$source_app" "$staged_app" || return
+    if [[ -n "$lab_extension" ]]; then
+        /bin/cp "$lab_extension" "$staged_app/Contents/Resources/ph-ghostery.crx" &&
+            print -rn -- "$extension_version" > "$staged_app/Contents/Resources/ph-ghostery.version" || return
+    fi
+    /usr/bin/plutil -replace CFBundleDisplayName -string "$display_name" "$staged_app/Contents/Info.plist" &&
+        /usr/bin/plutil -replace CFBundleName -string "$display_name" "$staged_app/Contents/Info.plist" &&
+        /usr/bin/plutil -replace CrProductDirName -string "$product_dir" "$staged_app/Contents/Info.plist" &&
+        /usr/bin/codesign --force --deep --sign - --preserve-metadata=identifier,entitlements,flags "$staged_app" &&
+        /usr/bin/codesign --verify --deep --strict "$staged_app" || return
+
+    if [[ -e "$dev_app" ]]; then
+        mv "$dev_app" "$staging/previous.app" || return
+    fi
+    if ! mv "$staged_app" "$dev_app"; then
+        if [[ -e "$staging/previous.app" ]] && ! mv "$staging/previous.app" "$dev_app"; then
+            trap - EXIT
+            echo "Previous app saved at $staging/previous.app" >&2
+        fi
+        return 1
+    fi
+)
+
 ___helium_run() {
+    local app="$_out_dir/ph.app"
     local profile="$HOME/Library/Application Support/net.imput.helium.dev"
     # .git is a file in linked worktrees, and a directory in the main checkout
     if [ -f "$_root_dir/.git" ]; then
         profile="$profile.wt/${_root_dir#*.wt/}"
     fi
 
-    "$_out_dir/Helium.app/Contents/MacOS/Helium" \
+    if [[ ! -f "$app/Contents/Resources/ph-ghostery.version" ]]; then
+        echo "Run 'he build' to assemble pH with Ghostery." >&2
+        return 1
+    fi
+    "$app/Contents/MacOS/Helium" \
     --user-data-dir="$profile" \
     --enable-ui-devtools \
     --use-mock-keychain \
     --disable-features=DialMediaRouteProvider \
     "$@"
 }
+
+___helium_activation_test() {
+    local pharmacy=${1:-a}
+    if [[ $# -gt 1 || ( "$pharmacy" != a && "$pharmacy" != b ) ]]; then
+        echo 'Usage : he activation-test [a|b]' >&2
+        return 2
+    fi
+    local workspace="$_root_dir/build/activation-test"
+    local ph_source="${PH_DASHBOARD_SOURCE_DIR:-$_root_dir/../ph.fr}"
+    mkdir -p "$workspace" || return
+    : >> "$workspace/run.lock" || return
+    local demo_lock
+    zmodload zsh/system && zsystem flock -t 0 -f demo_lock "$workspace/run.lock" || {
+        echo 'Un profil de test est déjà ouvert. Quitte-le avec ⌘Q pour relancer la recette.' >&2
+        return 1
+    }
+    node "$_root_dir/devutils/activate_ph_demo.mjs" \
+        "$_out_dir/ph.app/Contents/MacOS/Helium" "$ph_source" "$workspace" "$pharmacy"
+}
+
+___helium_build_ghostery() (
+    local ghostery="$_root_dir/../ph-ghostery"
+    local stage key version
+    key="${PH_GHOSTERY_SIGNING_KEY:-$_root_dir/../.ph-ghostery-signing/lab.pem}"
+    key=$(greadlink -f "$key") || return
+    stage=$(mktemp -d "$_out_dir/.ghostery.XXXXXXXX") || return
+    trap 'rm -rf -- "$stage"' EXIT
+    cd "$ghostery" || return
+    PH_DATA_MODE=research \
+        PH_TRACKERDB_MANIFEST=web-ext-artifacts/ph-research/inputs/202611161218/snapshot.json \
+        PH_FILTER_LISTS_DIR=web-ext-artifacts/ph-research/inputs/filter-lists \
+        PH_UPDATE_URL= npm run build -- chromium --silent --lab-revision=10 || return
+    cp -R web-ext-artifacts/ph-research/unpacked "$stage/extension" || return
+    CHROME_HEADLESS=1 "$_out_dir/Helium.app/Contents/MacOS/Helium" \
+        --disable-crash-reporter --use-mock-keychain --user-data-dir="$stage/profile" \
+        --pack-extension="$stage/extension" --pack-extension-key="$key" || return
+    version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
+        "$stage/extension/manifest.json") || return
+    ___helium_prepare_dev_app "$_out_dir/Helium.app" "$_out_dir/ph.app" "$stage/extension.crx" "$version"
+)
 
 ___helium_wt_path() {
     local common
@@ -309,6 +417,7 @@ ___helium_menu() {
         presetup) shift; ___helium_setup_presetup "$@";;
         configure) gn_gen --export-compile-commands;;
         resources) helium_resources;;
+        custom) helium_custom;;
 
         sub|unsub) ___helium_substitution "$1";;
         namesub|nameunsub) ___helium_name_substitution "$1";;
@@ -328,6 +437,7 @@ ___helium_menu() {
 
         build) shift; ___helium_build "$@";;
         run) shift; ___helium_run "$@";;
+        activation-test) shift; ___helium_activation_test "$@";;
         reset) ___helium_reset;;
         wt) shift; ___helium_wt "$@";;
         *)
@@ -337,6 +447,7 @@ ___helium_menu() {
             echo "\tpresetup [-c] - prepares sources and dependencies, optionally cloning Chromium" >&2
             echo "\tconfigure - generates build configuration and tools" >&2
             echo "\tresources - generates and copies helium resources (such as icons)" >&2
+            echo "\tcustom - applies product strings and assets from custom/" >&2
 
             echo "\n" >&2
             echo "\tsub - apply google domain and name substitutions" >&2
@@ -362,8 +473,9 @@ ___helium_menu() {
             echo "\tlint - he format + he tidy" >&2
 
             echo "\n" >&2
-            echo "\tbuild - builds a development binary" >&2
-            echo "\trun [args] - runs a development build of helium with dev data dir & ui devtools enabled" >&2
+            echo "\tbuild - builds and signs pH with Ghostery" >&2
+            echo "\trun [args] - runs the pH development build with its development profile" >&2
+            echo "\tactivation-test [a|b] - opens an activated demo pharmacy in a dedicated local profile" >&2
             echo "\treset - nukes everything" >&2
 
             echo "\n" >&2

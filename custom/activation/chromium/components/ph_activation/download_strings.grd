@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<grit latest_public_release="0" current_release="1" source_lang_id="en">
+  <outputs>
+    <output filename="grit/ph_download_strings.h" type="rc_header">
+      <emit emit_type="prepend"></emit>
+    </output>
+    <output filename="ph_download_strings_af.pak" type="data_package" lang="af" />
+    <output filename="ph_download_strings_am.pak" type="data_package" lang="am" />
+    <output filename="ph_download_strings_ar.pak" type="data_package" lang="ar" />
+    <output filename="ph_download_strings_as.pak" type="data_package" lang="as" />
+    <output filename="ph_download_strings_az.pak" type="data_package" lang="az" />
+    <output filename="ph_download_strings_be.pak" type="data_package" lang="be" />
+    <output filename="ph_download_strings_bg.pak" type="data_package" lang="bg" />
+    <output filename="ph_download_strings_bn.pak" type="data_package" lang="bn" />
+    <output filename="ph_download_strings_bs.pak" type="data_package" lang="bs" />
+    <output filename="ph_download_strings_ca.pak" type="data_package" lang="ca" />
+    <output filename="ph_download_strings_cs.pak" type="data_package" lang="cs" />
+    <output filename="ph_download_strings_cy.pak" type="data_package" lang="cy" />
+    <output filename="ph_download_strings_da.pak" type="data_package" lang="da" />
+    <output filename="ph_download_strings_de.pak" type="data_package" lang="de" />
+    <output filename="ph_download_strings_el.pak" type="data_package" lang="el" />
+    <output filename="ph_download_strings_en-GB.pak" type="data_package" lang="en-GB" />
+    <output filename="ph_download_strings_en-US.pak" type="data_package" lang="en" />
+    <output filename="ph_download_strings_es.pak" type="data_package" lang="es" />
+    <output filename="ph_download_strings_es-419.pak" type="data_package" lang="es-419" />
+    <output filename="ph_download_strings_et.pak" type="data_package" lang="et" />
+    <output filename="ph_download_strings_eu.pak" type="data_package" lang="eu" />
+    <output filename="ph_download_strings_fa.pak" type="data_package" lang="fa" />
+    <output filename="ph_download_strings_fi.pak" type="data_package" lang="fi" />
+    <output filename="ph_download_strings_fil.pak" type="data_package" lang="fil" />
+    <output filename="ph_download_strings_fr-CA.pak" type="data_package" lang="fr-CA" />
+    <output filename="ph_download_strings_fr.pak" type="data_package" lang="fr" />
+    <output filename="ph_download_strings_gl.pak" type="data_package" lang="gl" />
+    <output filename="ph_download_strings_gu.pak" type="data_package" lang="gu" />
+    <output filename="ph_download_strings_he.pak" type="data_package" lang="he" />
+    <output filename="ph_download_strings_hi.pak" type="data_package" lang="hi" />
+    <output filename="ph_download_strings_hr.pak" type="data_package" lang="hr" />
+    <output filename="ph_download_strings_hu.pak" type="data_package" lang="hu" />
+    <output filename="ph_download_strings_hy.pak" type="data_package" lang="hy" />
+    <output filename="ph_download_strings_id.pak" type="data_package" lang="id" />
+    <output filename="ph_download_strings_is.pak" type="data_package" lang="is" />
+    <output filename="ph_download_strings_it.pak" type="data_package" lang="it" />
+    <output filename="ph_download_strings_ja.pak" type="data_package" lang="ja" />
+    <output filename="ph_download_strings_ka.pak" type="data_package" lang="ka" />
+    <output filename="ph_download_strings_kk.pak" type="data_package" lang="kk" />
+    <output filename="ph_download_strings_km.pak" type="data_package" lang="km" />
+    <output filename="ph_download_strings_kn.pak" type="data_package" lang="kn" />
+    <output filename="ph_download_strings_ko.pak" type="data_package" lang="ko" />
+    <output filename="ph_download_strings_ky.pak" type="data_package" lang="ky" />
+    <output filename="ph_download_strings_lo.pak" type="data_package" lang="lo" />
+    <output filename="ph_download_strings_lt.pak" type="data_package" lang="lt" />
+    <output filename="ph_download_strings_lv.pak" type="data_package" lang="lv" />
+    <output filename="ph_download_strings_mk.pak" type="data_package" lang="mk" />
+    <output filename="ph_download_strings_ml.pak" type="data_package" lang="ml" />
+    <output filename="ph_download_strings_mn.pak" type="data_package" lang="mn" />
+    <output filename="ph_download_strings_mr.pak" type="data_package" lang="mr" />
+    <output filename="ph_download_strings_ms.pak" type="data_package" lang="ms" />
+    <output filename="ph_download_strings_my.pak" type="data_package" lang="my" />
+    <output filename="ph_download_strings_ne.pak" type="data_package" lang="ne" />
+    <output filename="ph_download_strings_nl.pak" type="data_package" lang="nl" />
+    <output filename="ph_download_strings_nb.pak" type="data_package" lang="no" />
+    <output filename="ph_download_strings_pa.pak" type="data_package" lang="pa" />
+    <output filename="ph_download_strings_pl.pak" type="data_package" lang="pl" />
+    <output filename="ph_download_strings_pt-BR.pak" type="data_package" lang="pt-BR" />
+    <output filename="ph_download_strings_pt-PT.pak" type="data_package" lang="pt-PT" />
+    <output filename="ph_download_strings_or.pak" type="data_package" lang="or" />
+    <output filename="ph_download_strings_ro.pak" type="data_package" lang="ro" />
+    <output filename="ph_download_strings_ru.pak" type="data_package" lang="ru" />
+    <output filename="ph_download_strings_si.pak" type="data_package" lang="si" />
+    <output filename="ph_download_strings_sk.pak" type="data_package" lang="sk" />
+    <output filename="ph_download_strings_sl.pak" type="data_package" lang="sl" />
+    <output filename="ph_download_strings_sq.pak" type="data_package" lang="sq" />
+    <output filename="ph_download_strings_sr-Latn.pak" type="data_package" lang="sr-Latn" />
+    <output filename="ph_download_strings_sr.pak" type="data_package" lang="sr" />
+    <output filename="ph_download_strings_sv.pak" type="data_package" lang="sv" />
+    <output filename="ph_download_strings_sw.pak" type="data_package" lang="sw" />
+    <output filename="ph_download_strings_ta.pak" type="data_package" lang="ta" />
+    <output filename="ph_download_strings_te.pak" type="data_package" lang="te" />
+    <output filename="ph_download_strings_th.pak" type="data_package" lang="th" />
+    <output filename="ph_download_strings_tr.pak" type="data_package" lang="tr" />
+    <output filename="ph_download_strings_uk.pak" type="data_package" lang="uk" />
+    <output filename="ph_download_strings_ur.pak" type="data_package" lang="ur" />
+    <output filename="ph_download_strings_uz.pak" type="data_package" lang="uz" />
+    <output filename="ph_download_strings_vi.pak" type="data_package" lang="vi" />
+    <output filename="ph_download_strings_zh-CN.pak" type="data_package" lang="zh-CN" />
+    <output filename="ph_download_strings_zh-HK.pak" type="data_package" lang="zh-HK" />
+    <output filename="ph_download_strings_zh-TW.pak" type="data_package" lang="zh-TW" />
+    <output filename="ph_download_strings_zu.pak" type="data_package" lang="zu" />
+    <output filename="ph_download_strings_ar-XB.pak" type="data_package" lang="ar-XB" />
+    <output filename="ph_download_strings_en-XA.pak" type="data_package" lang="en-XA" />
+  </outputs>
+  <translations>
+    <file path="resources/download_strings_fr.xtb" lang="fr" />
+    <file path="resources/download_strings_fr-CA.xtb" lang="fr-CA" />
+  </translations>
+  <release seq="1">
+    <messages fallback_to_english="true">
+      <message name="IDS_PH_DOWNLOAD_TITLE" meaning="ph_download_title" desc="Shown in the pH download review dialog.">
+        Review download
+      </message>
+      <message name="IDS_PH_DOWNLOAD_SAVE" meaning="ph_download_save" desc="Shown in the pH download review dialog.">
+        Save file
+      </message>
+      <message name="IDS_PH_DOWNLOAD_TYPE" meaning="ph_download_type" desc="Shown in the pH download review dialog.">
+        Declared type
+      </message>
+      <message name="IDS_PH_DOWNLOAD_SIZE" meaning="ph_download_size" desc="Shown in the pH download review dialog.">
+        Expected size
+      </message>
+      <message name="IDS_PH_DOWNLOAD_UNKNOWN" meaning="ph_download_unknown" desc="Shown in the pH download review dialog.">
+        Not provided
+      </message>
+      <message name="IDS_PH_DOWNLOAD_SOURCE" meaning="ph_download_source" desc="Shown in the pH download review dialog.">
+        Source
+      </message>
+      <message name="IDS_PH_DOWNLOAD_SOURCE_UNKNOWN" meaning="ph_download_source_unknown" desc="Shown in the pH download review dialog.">
+        Unknown origin
+      </message>
+      <message name="IDS_PH_DOWNLOAD_GENERATED_SOURCE" meaning="ph_download_generated_source" desc="Shown in the pH download review dialog.">
+        Generated by the page
+      </message>
+      <message name="IDS_PH_DOWNLOAD_HTTP" meaning="ph_download_http" desc="Shown in the pH download review dialog.">
+        Unencrypted HTTP connection
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_CHECKING" meaning="ph_download_reputation_checking" desc="Shown in the pH download review dialog.">
+        Checking…
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_UNAVAILABLE" meaning="ph_download_reputation_unavailable" desc="Shown in the pH download review dialog.">
+        Reputation unavailable
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_UNKNOWN" meaning="ph_download_reputation_unknown" desc="Shown in the pH download review dialog.">
+        Domain not evaluated
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_SCORE" meaning="ph_download_reputation_score" desc="Shown in the pH download review dialog.">
+        <ph name="VALUE">$1</ph> / 100
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_PROVISIONAL" meaning="ph_download_reputation_provisional" desc="Shown in the pH download review dialog.">
+        Provisional score
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_FAVORABLE" meaning="ph_download_reputation_favorable" desc="Shown in the pH download review dialog.">
+        Favorable reputation
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_CAUTION" meaning="ph_download_reputation_caution" desc="Shown in the pH download review dialog.">
+        Caution
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_SUSPECT" meaning="ph_download_reputation_suspect" desc="Shown in the pH download review dialog.">
+        Suspicious domain
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_DANGEROUS" meaning="ph_download_reputation_dangerous" desc="Shown in the pH download review dialog.">
+        Threat detected
+      </message>
+      <message name="IDS_PH_DOWNLOAD_REPUTATION_TITLE" meaning="ph_download_reputation_title" desc="Heading for the pH domain reputation section in the download review dialog.">
+        pH domain reputation
+      </message>
+    </messages>
+  </release>
+</grit>

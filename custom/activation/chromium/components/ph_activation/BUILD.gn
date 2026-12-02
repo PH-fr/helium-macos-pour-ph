@@ -1,0 +1,79 @@
+# ph Browser customization.
+import("//build/buildflag_header.gni")
+import("//testing/test.gni")
+import("//tools/grit/grit_rule.gni")
+
+declare_args() {
+  ph_activation_server_origin = "https://ph.fr"
+  ph_activation_keychain_access_group = ""
+  ph_configuration_root_public_key = ""
+}
+
+buildflag_header("buildflags") {
+  header = "buildflags.h"
+  flags = [
+    "PH_ACTIVATION_SERVER_ORIGIN=\"$ph_activation_server_origin\"",
+    "PH_ACTIVATION_KEYCHAIN_ACCESS_GROUP=\"$ph_activation_keychain_access_group\"",
+    "PH_CONFIGURATION_ROOT_PUBLIC_KEY=\"$ph_configuration_root_public_key\"",
+  ]
+}
+
+source_set("ph_activation") {
+  sources = [
+    "activation_service.cc",
+    "configuration.cc",
+    "configuration.h",
+    "device_key.cc",
+    "device_key.h",
+  ]
+  public = [ "activation_service.h" ]
+  friend = [ ":ph_activation_unittests" ]
+  public_deps = [
+    "//base",
+    "//net",
+    "//services/network/public/cpp",
+    "//url",
+  ]
+  deps = [
+    ":buildflags",
+    "//components/prefs",
+    "//base/version_info",
+    "//crypto",
+    "//services/network/public/mojom",
+  ]
+}
+
+grit("resources") {
+  source = "resources.grd"
+  resource_ids = "resource_ids.spec"
+  outputs = [
+    "grit/ph_activation_resources.h",
+    "ph_activation_resources.pak",
+  ]
+}
+
+grit_strings("ph_download_strings") {
+  source = "download_strings.grd"
+  resource_ids = "resource_ids.spec"
+  outputs = [ "grit/ph_download_strings.h" ]
+}
+
+test("ph_activation_unittests") {
+  sources = [
+    "activation_laravel_integration_test.cc",
+    "activation_service_unittest.cc",
+    "device_key_unittest.cc",
+    "run_all_unittests.cc",
+  ]
+  deps = [
+    ":buildflags",
+    ":ph_activation",
+    "//base/test:test_support",
+    "//components/prefs",
+    "//components/prefs:test_support",
+    "//crypto:test_support",
+    "//mojo/core/embedder",
+    "//services/network:test_support",
+    "//testing/gtest",
+  ]
+}

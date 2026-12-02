@@ -28,12 +28,26 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: ./.github/actions/prepare-environment
+      - name: Check out the ph.fr browser home
+        uses: actions/checkout@v4
+        with:
+          repository: 7-fr/ph.fr
+          ref: ${{ vars.PH_DASHBOARD_REF || 'main' }}
+          token: ${{ secrets.PH_DASHBOARD_READ_TOKEN || github.token }}
+          path: build/ph-dashboard
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Download and unpack required resources
+        env:
+          PH_DASHBOARD_SOURCE_DIR: ${{ github.workspace }}/build/ph-dashboard
         run: |
-          set -o pipefail
+          set -e -o pipefail
+          npm --prefix "$PH_DASHBOARD_SOURCE_DIR" ci
           source ./devutils/shared.sh
           prepare_sources | tee -a github_actions_retrieve_resources.log
-          rm -rf build/download_cache
+          rm -rf build/download_cache "$PH_DASHBOARD_SOURCE_DIR"
       - name: Archive resources
         run: ./github_pack_resources.sh | tee -a github_actions_retrieve_resources.log
       - name: Upload resources

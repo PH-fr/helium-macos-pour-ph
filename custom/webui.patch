@@ -1,0 +1,361 @@
+--- a/components/omnibox/browser/builtin_provider.cc
++++ b/components/omnibox/browser/builtin_provider.cc
+@@ -74,7 +74,7 @@
+     for (const std::u16string& url :
+          client_->GetBuiltinsToProvideAsUserTypes()) {
+       DCHECK(url.starts_with(u"chrome://"));
+-      AddBuiltinMatch(std::u16string(url).replace(0, 6, u"helium"),
++      AddBuiltinMatch(embedderAbout + url.substr(sizeof("chrome://") - 1),
+                       std::u16string(), styles);
+     }
+   } else {
+--- a/chrome/browser/resources/tab_search/tab_search_item.ts
++++ b/chrome/browser/resources/tab_search/tab_search_item.ts
+@@ -214,10 +214,10 @@
+           }
+         });
+ 
+-    // Show chrome:// if it's a chrome internal url
++    // Show the branded scheme for internal URLs.
+     const protocol = new URL(normalizeURL(data.tab.url)).protocol;
+-    if (protocol === 'chrome:' || protocol === 'helium:') {
+-      this.$.secondaryTextInner.prepend(document.createTextNode('helium://'));
++    if (protocol === 'chrome:' || protocol === 'ph:') {
++      this.$.secondaryTextInner.prepend(document.createTextNode('ph://'));
+     }
+   }
+ 
+--- /dev/null
++++ b/content/public/common/ph_url_scheme.h
+@@ -0,0 +1,10 @@
++#ifndef CONTENT_PUBLIC_COMMON_PH_URL_SCHEME_H_
++#define CONTENT_PUBLIC_COMMON_PH_URL_SCHEME_H_
++
++namespace content {
++
++inline constexpr char kPhUIScheme[] = "ph";
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_COMMON_PH_URL_SCHEME_H_
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+@@ -102,6 +102,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/base/url_util.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+@@ -430,7 +431,7 @@
+ std::string
+ ChromeAutocompleteProviderClient::GetEmbedderRepresentationOfAboutScheme()
+     const {
+-  return content::kHeliumUIScheme;
++  return content::kPhUIScheme;
+ }
+ 
+ std::vector<std::u16string> ChromeAutocompleteProviderClient::GetBuiltinURLs() {
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -52,6 +52,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -1103,7 +1104,7 @@
+   }
+ 
+   if (!url.SchemeIs(content::kChromeUIScheme)
+-      && !url.SchemeIs(content::kHeliumUIScheme)) {
++      && !url.SchemeIs(content::kPhUIScheme)) {
+     return false;
+   }
+ 
+--- a/chrome/browser/history/history_utils.cc
++++ b/chrome/browser/history/history_utils.cc
+@@ -7,6 +7,7 @@
+ #include "build/build_config.h"
+ #include "chrome/common/url_constants.h"
+ #include "components/dom_distiller/core/url_constants.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "url/gurl.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -25,7 +26,7 @@
+       url.SchemeIs(url::kContentScheme) ||
+       url.SchemeIs(content::kChromeDevToolsScheme) ||
+       url.SchemeIs(content::kChromeUIScheme) ||
+-      url.SchemeIs(content::kHeliumUIScheme) ||
++      url.SchemeIs(content::kPhUIScheme) ||
+       url.SchemeIs(content::kChromeUIUntrustedScheme) ||
+       url.SchemeIs(content::kViewSourceScheme) ||
+       url.SchemeIs(url::kTraceScheme) ||
+--- a/chrome/browser/profiles/profile_io_data.cc
++++ b/chrome/browser/profiles/profile_io_data.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/url_constants.h"
+ #include "components/dom_distiller/core/url_constants.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/net_buildflags.h"
+ #include "url/gurl.h"
+@@ -44,7 +45,7 @@
+       extensions::kExtensionScheme,
+ #endif
+       content::kChromeUIScheme,
+-      content::kHeliumUIScheme,
++      content::kPhUIScheme,
+       content::kChromeUIUntrustedScheme,
+       url::kDataScheme,
+ #if BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -86,6 +86,7 @@
+ #include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/drop_data.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "content/public/common/url_constants.h"
+ #include "content/public/common/window_container_type.mojom-shared.h"
+ #include "extensions/browser/extension_registry.h"
+@@ -846,7 +847,7 @@
+   GURL patched_url = url;
+   if (patched_url.SchemeIs(content::kChromeUIScheme)) {
+     GURL::Replacements replacements;
+-    replacements.SetSchemeStr(content::kHeliumUIScheme);
++    replacements.SetSchemeStr(content::kPhUIScheme);
+     patched_url = patched_url.ReplaceComponents(replacements);
+   }
+ 
+--- a/chrome/browser/ui/incognito_allowed_url.cc
++++ b/chrome/browser/ui/incognito_allowed_url.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/password_manager/content/common/web_ui_constants.h"
+ #include "components/signin/public/base/signin_metrics.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "url/gurl.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -24,7 +25,7 @@
+   std::string_view scheme = url.scheme();
+   std::string_view host = url.host();
+   if (scheme != content::kChromeUIScheme &&
+-      scheme != content::kHeliumUIScheme) {
++      scheme != content::kPhUIScheme) {
+     return true;
+   }
+ 
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -80,6 +80,7 @@
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/site_isolation_policy.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "third_party/blink/public/common/features_generated.h"
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+@@ -821,7 +822,7 @@
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-  if (params->url.scheme() == content::kHeliumUIScheme) {
++  if (params->url.scheme() == content::kPhUIScheme) {
+     GURL::Replacements replacements;
+     replacements.SetSchemeStr(content::kChromeUIScheme);
+     params->url = params->url.ReplaceComponents(replacements);
+--- a/components/omnibox/browser/omnibox_text_util.cc
++++ b/components/omnibox/browser/omnibox_text_util.cc
+@@ -15,6 +15,7 @@
+ #include "components/omnibox/browser/autocomplete_match.h"
+ #include "components/omnibox/browser/location_bar_model_util.h"
+ #include "components/omnibox/browser/omnibox_client.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "content/public/common/url_constants.h"
+ #include "third_party/metrics_proto/omnibox_event.pb.h"
+ #include "url/gurl.h"
+@@ -168,7 +169,7 @@
+ 
+     if (url_from_text->scheme() == content::kChromeUIScheme) {
+       GURL::Replacements replacements;
+-      replacements.SetSchemeStr(content::kHeliumUIScheme);
++      replacements.SetSchemeStr(content::kPhUIScheme);
+       *url_from_text = url_from_text->ReplaceComponents(replacements);
+     }
+ 
+--- a/components/url_formatter/url_formatter.cc
++++ b/components/url_formatter/url_formatter.cc
+@@ -20,6 +20,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/threading/thread_local_storage.h"
+ #include "build/build_config.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "content/public/common/url_constants.h"
+ #include "components/url_formatter/spoof_checks/idn_spoof_checker.h"
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+@@ -629,7 +630,7 @@
+     if (url.SchemeIs(content::kChromeUIScheme)) {
+       GURL url_;
+       GURL::Replacements replacements;
+-      replacements.SetSchemeStr(content::kHeliumUIScheme);
++      replacements.SetSchemeStr(content::kPhUIScheme);
+       url_ = url.ReplaceComponents(replacements);
+ 
+       return FormatUrlWithAdjustments(url_, format_types, unescape_rules,
+--- a/content/common/url_schemes.cc
++++ b/content/common/url_schemes.cc
+@@ -15,6 +15,7 @@
+ #include "build/build_config.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_features.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "content/public/common/url_constants.h"
+ #include "third_party/blink/public/common/scheme_registry.h"
+ #include "url/url_util.h"
+@@ -31,7 +32,7 @@
+   url::kFileSystemScheme,
+   kChromeDevToolsScheme,
+   kChromeUIScheme,
+-  kHeliumUIScheme,
++  kPhUIScheme,
+   url::kDataScheme
+ };
+ 
+@@ -62,7 +63,7 @@
+ 
+   url::AddStandardScheme(kChromeDevToolsScheme, url::SCHEME_WITH_HOST);
+   url::AddStandardScheme(kChromeUIScheme, url::SCHEME_WITH_HOST);
+-  url::AddStandardScheme(kHeliumUIScheme, url::SCHEME_WITH_HOST);
++  url::AddStandardScheme(kPhUIScheme, url::SCHEME_WITH_HOST);
+   url::AddStandardScheme(kChromeUIUntrustedScheme, url::SCHEME_WITH_HOST);
+   url::AddStandardScheme(kChromeErrorScheme, url::SCHEME_WITH_HOST);
+   for (auto& scheme : schemes.standard_schemes)
+@@ -73,7 +74,7 @@
+ 
+   schemes.secure_schemes.push_back(kChromeDevToolsScheme);
+   schemes.secure_schemes.push_back(kChromeUIScheme);
+-  schemes.secure_schemes.push_back(kHeliumUIScheme);
++  schemes.secure_schemes.push_back(kPhUIScheme);
+   schemes.secure_schemes.push_back(kChromeUIUntrustedScheme);
+   schemes.secure_schemes.push_back(kChromeErrorScheme);
+   for (auto& scheme : schemes.secure_schemes)
+@@ -102,7 +103,7 @@
+     url::AddNoAccessScheme(scheme.c_str());
+ 
+   schemes.cors_enabled_schemes.push_back(kChromeUIScheme);
+-  schemes.cors_enabled_schemes.push_back(kHeliumUIScheme);
++  schemes.cors_enabled_schemes.push_back(kPhUIScheme);
+   schemes.cors_enabled_schemes.push_back(kChromeUIUntrustedScheme);
+   for (auto& scheme : schemes.cors_enabled_schemes)
+     url::AddCorsEnabledScheme(scheme.c_str());
+@@ -131,7 +132,7 @@
+   // service workers don't work for chrome[-untrusted]:// when the flag is not
+   // enabled.
+   schemes.service_worker_schemes.push_back(kChromeUIScheme);
+-  schemes.service_worker_schemes.push_back(kHeliumUIScheme);
++  schemes.service_worker_schemes.push_back(kPhUIScheme);
+   schemes.service_worker_schemes.push_back(kChromeUIUntrustedScheme);
+ 
+   // Prevent future modification of the scheme lists. This is to prevent
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -84,6 +84,7 @@
+ #include "content/public/common/content_paths.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/gpu_stream_constants.h"
++#include "content/public/common/ph_url_scheme.h"
+ #include "content/public/common/url_constants.h"
+ #include "content/public/renderer/content_renderer_client.h"
+ #include "content/public/renderer/render_frame.h"
+@@ -892,7 +893,7 @@
+   WebSecurityPolicy::RegisterURLSchemeAsWebUI(chrome_scheme);
+ 
+   // helium:
+-  WebString helium_scheme(WebString::FromAscii(kHeliumUIScheme));
++  WebString helium_scheme(WebString::FromAscii(kPhUIScheme));
+   WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(helium_scheme);
+   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(
+       helium_scheme);
+--- a/content/public/common/BUILD.gn
++++ b/content/public/common/BUILD.gn
+@@ -213,6 +213,7 @@
+     "page_visibility_state.h",
+     "page_zoom.h",
+     "persistent_notification_status.h",
++    "ph_url_scheme.h",
+     "process_type.h",
+     "profiling.cc",
+     "profiling.h",
+--- a/components/url_formatter/url_fixer.cc
++++ b/components/url_formatter/url_fixer.cc
+@@ -40,7 +40,7 @@
+ 
+ // Hardcode these constants to avoid dependences on //chrome and //content.
+ const char kChromeUIScheme[] = "chrome";
+-const char kHeliumUIScheme[] = "helium";
++const char kPhUIScheme[] = "ph";
+ const char kDevToolsScheme[] = "devtools";
+ const char kChromeUIDefaultHost[] = "version";
+ const char kViewSourceScheme[] = "view-source";
+@@ -448,7 +448,7 @@
+       (*text)[semicolon] = ':';
+       if (GetValidScheme(*text, &parts->scheme, &scheme) &&
+           (url::IsStandard(scheme) || scheme == url::kAboutScheme ||
+-           scheme == kChromeUIScheme || scheme == kHeliumUIScheme ||
++           scheme == kChromeUIScheme || scheme == kPhUIScheme ||
+            scheme == url::kFileScheme)) {
+         found_scheme = true;
+       } else {
+@@ -465,7 +465,7 @@
+   // Proceed with about, chrome, and devtools schemes,
+   // but not file or nonstandard schemes.
+   if ((scheme != url::kAboutScheme) && (scheme != kChromeUIScheme) &&
+-      (scheme != kHeliumUIScheme) && (scheme != kDevToolsScheme) &&
++      (scheme != kPhUIScheme) && (scheme != kDevToolsScheme) &&
+       !url::IsStandard(scheme)) {
+     return scheme;
+   }
+@@ -577,6 +577,12 @@
+     return GURL();  // Nothing here.
+   }
+ 
++  // Accept old internal addresses pasted into the address bar.
++  if (base::StartsWith(trimmed, "helium://",
++                       base::CompareCase::INSENSITIVE_ASCII)) {
++    trimmed.replace(0, sizeof("helium") - 1, kPhUIScheme);
++  }
++
+   // Segment the URL.
+   url::Parsed parts;
+   std::string scheme(SegmentURLInternal(&trimmed, &parts));
+@@ -625,7 +631,7 @@
+   bool chrome_url =
+       (scheme == url::kAboutScheme)
+       || (scheme == kChromeUIScheme)
+-      || (scheme == kHeliumUIScheme);
++      || (scheme == kPhUIScheme);
+   bool devtools_url = (scheme == kDevToolsScheme);
+   if (chrome_url || devtools_url || url::IsStandard(scheme)) {
+     // Replace the about: scheme with the chrome: scheme.
+@@ -755,10 +761,10 @@
+   return scheme1 == scheme2 ||
+          (scheme1 == url::kAboutScheme && scheme2 == kChromeUIScheme) ||
+          (scheme1 == kChromeUIScheme && scheme2 == url::kAboutScheme) ||
+-         (scheme1 == kHeliumUIScheme && scheme2 == url::kAboutScheme) ||
+-         (scheme1 == url::kAboutScheme && scheme2 == kHeliumUIScheme) ||
+-         (scheme1 == kHeliumUIScheme && scheme2 == kChromeUIScheme)   ||
+-         (scheme1 == kChromeUIScheme && scheme2 == kHeliumUIScheme);
++         (scheme1 == kPhUIScheme && scheme2 == url::kAboutScheme) ||
++         (scheme1 == url::kAboutScheme && scheme2 == kPhUIScheme) ||
++         (scheme1 == kPhUIScheme && scheme2 == kChromeUIScheme)   ||
++         (scheme1 == kChromeUIScheme && scheme2 == kPhUIScheme);
+ }
+ 
+ }  // namespace url_formatter

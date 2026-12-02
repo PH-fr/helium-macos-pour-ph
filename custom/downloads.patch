@@ -1,0 +1,814 @@
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -361,9 +361,24 @@
+     sources += [
+       "download_status_updater_mac.mm",
+       "drag_download_item_mac.mm",
+-    ]
+-
+-    deps += [ "//chrome/browser/ui/cocoa" ]
++      "ph_download_confirmation.cc",
++      "ph_download_confirmation.h",
++    ]
++
++    deps += [
++      "//base:i18n",
++      "//chrome/browser/ui/cocoa",
++      "//components/constrained_window",
++      "//components/ph_activation",
++      "//components/ph_activation:ph_download_strings",
++      "//components/sessions:session_id",
++      "//components/url_formatter",
++      "//components/vector_icons",
++      "//net",
++      "//ui/color",
++      "//ui/display/types",
++      "//ui/views",
++    ]
+   }
+ 
+   if (is_linux) {
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -105,6 +105,10 @@
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/display/types/display_constants.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/download/ph_download_confirmation.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/content_uri_utils.h"
+ #include "base/android/device_info.h"
+@@ -793,6 +797,9 @@
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ void ChromeDownloadManagerDelegate::Shutdown() {
++#if BUILDFLAG(IS_MAC)
++  ph_download_confirmation_.reset();
++#endif
+   download_prefs_.reset();
+   weak_ptr_factory_.InvalidateWeakPtrs();
+   if (download_manager_) {
+@@ -2357,8 +2364,6 @@
+     target_info.danger_type = download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS;
+   }
+ 
+-  base::FilePath target_path = target_info.target_path;
+-
+ #if BUILDFLAG(IS_ANDROID)
+   // Present an insecure download infobar when needed, and wait to initiate
+   // the download until the user decides what to do.
+@@ -2383,6 +2388,36 @@
+   }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_MAC)
++  if (item && !IsDangerTypeBlocked(target_info.danger_type) &&
++      PhDownloadConfirmation::AppliesTo(*item, target_info)) {
++    if (!ph_download_confirmation_) {
++      ph_download_confirmation_ = std::make_unique<PhDownloadConfirmation>();
++    }
++    ph_download_confirmation_->Confirm(
++        *profile_, *item, std::move(target_info),
++        base::BindOnce(
++            &ChromeDownloadManagerDelegate::CheckDownloadTargetReservation,
++            weak_ptr_factory_.GetWeakPtr(), download_id, std::move(callback)));
++    return;
++  }
++#endif
++
++  CheckDownloadTargetReservation(download_id, std::move(callback),
++                                 std::move(target_info));
++}
++
++void ChromeDownloadManagerDelegate::CheckDownloadTargetReservation(
++    uint32_t download_id,
++    download::DownloadTargetCallback callback,
++    download::DownloadTargetInfo target_info) {
++  DownloadItem* item = download_manager_->GetDownload(download_id);
++  if (!item || target_info.interrupt_reason ==
++                   download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED) {
++    std::move(callback).Run(std::move(target_info));
++    return;
++  }
++  const base::FilePath target_path = target_info.target_path;
+   // A separate reservation with the same target path may exist.
+   // If so, cancel the current reservation.
+   DownloadPathReservationTracker::CheckDownloadPathForExistingDownload(
+--- a/chrome/browser/download/chrome_download_manager_delegate.h
++++ b/chrome/browser/download/chrome_download_manager_delegate.h
+@@ -51,6 +51,9 @@
+ 
+ class DownloadPrefs;
+ class Profile;
++#if BUILDFLAG(IS_MAC)
++class PhDownloadConfirmation;
++#endif
+ 
+ namespace content {
+ class DownloadManager;
+@@ -370,6 +373,11 @@
+       download::DownloadTargetInfo target_info,
+       safe_browsing::DownloadFileType::DangerLevel danger_level);
+ 
++  void CheckDownloadTargetReservation(
++      uint32_t download_id,
++      download::DownloadTargetCallback callback,
++      download::DownloadTargetInfo target_info);
++
+   // Sends a download report when the dangerous download is opened. This action
+   // can be performed multiple times after the warning is bypassed, so this
+   // report can be sent multiple times for a single download.
+@@ -471,6 +479,9 @@
+   // Whether a file picker dialog is showing.
+   bool is_file_picker_showing_ = false;
+ 
++#if BUILDFLAG(IS_MAC)
++  std::unique_ptr<PhDownloadConfirmation> ph_download_confirmation_;
++#endif
+   base::WeakPtrFactory<ChromeDownloadManagerDelegate> weak_ptr_factory_{this};
+ };
+ 
+--- a/chrome/chrome_repack_locales.gni
++++ b/chrome/chrome_repack_locales.gni
+@@ -72,6 +72,12 @@
+       deps += invoker.deps
+     }
+ 
++    if (is_mac) {
++      source_patterns +=
++          [ "${root_gen_dir}/components/ph_activation/ph_download_strings_" ]
++      deps += [ "//components/ph_activation:ph_download_strings" ]
++    }
++
+     if (is_chromeos) {
+       source_patterns += [
+         "${root_gen_dir}/ash/login/resources/ash_login_strings_",
+--- /dev/null
++++ b/chrome/browser/download/ph_download_confirmation.h
+@@ -0,0 +1,40 @@
++// ph Browser customization.
++
++#ifndef CHROME_BROWSER_DOWNLOAD_PH_DOWNLOAD_CONFIRMATION_H_
++#define CHROME_BROWSER_DOWNLOAD_PH_DOWNLOAD_CONFIRMATION_H_
++
++#include <list>
++#include <memory>
++
++#include "base/memory/weak_ptr.h"
++#include "components/download/public/common/download_target_info.h"
++
++class Profile;
++
++// Holds each download target callback until its window can collect a decision.
++class PhDownloadConfirmation {
++ public:
++  PhDownloadConfirmation();
++  ~PhDownloadConfirmation();
++
++  static bool AppliesTo(download::DownloadItem& item,
++                        const download::DownloadTargetInfo& target);
++
++  void Confirm(Profile& profile,
++               download::DownloadItem& item,
++               download::DownloadTargetInfo target,
++               download::DownloadTargetCallback callback);
++
++ private:
++  class Request;
++
++  void Finish(Request* request);
++  void SchedulePresentation();
++  void PresentNext();
++
++  std::list<std::unique_ptr<Request>> requests_;
++  bool presentation_scheduled_ = false;
++  base::WeakPtrFactory<PhDownloadConfirmation> weak_{this};
++};
++
++#endif  // CHROME_BROWSER_DOWNLOAD_PH_DOWNLOAD_CONFIRMATION_H_
+--- /dev/null
++++ b/chrome/browser/download/ph_download_confirmation.cc
+@@ -0,0 +1,620 @@
++// ph Browser customization.
++
++#include "chrome/browser/download/ph_download_confirmation.h"
++
++#include <algorithm>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/byte_size.h"
++#include "base/callback_list.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/i18n/rtl.h"
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/supports_user_data.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "components/constrained_window/constrained_window_views.h"
++#include "components/download/public/common/download_source.h"
++#include "components/ph_activation/activation_service.h"
++#include "components/ph_activation/grit/ph_download_strings.h"
++#include "components/sessions/core/session_id.h"
++#include "components/url_formatter/elide_url.h"
++#include "components/vector_icons/vector_icons.h"
++#include "content/public/browser/download_item_utils.h"
++#include "content/public/browser/web_contents.h"
++#include "net/http/http_response_headers.h"
++#include "ui/base/base_window.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/models/image_model.h"
++#include "ui/base/mojom/dialog_button.mojom.h"
++#include "ui/base/mojom/ui_base_types.mojom-shared.h"
++#include "ui/base/text/bytes_formatting.h"
++#include "ui/base/ui_base_types.h"
++#include "ui/color/color_id.h"
++#include "ui/display/types/display_constants.h"
++#include "ui/views/background.h"
++#include "ui/views/border.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/controls/separator.h"
++#include "ui/views/layout/box_layout.h"
++#include "ui/views/layout/layout_provider.h"
++#include "ui/views/layout/table_layout.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_observer.h"
++#include "ui/views/window/dialog_delegate.h"
++#include "url/origin.h"
++#include "url/url_constants.h"
++
++namespace {
++
++using download::DownloadItem;
++using ph_activation::ActivationService;
++using DomainReputation = ActivationService::DomainReputation;
++using ui::mojom::DialogButton;
++
++const char kConsentKey = 0;
++
++struct FileDetails {
++  base::FilePath name;
++  std::string mime;
++  std::optional<url::Origin> source;
++  std::optional<base::ByteSize> announced_size;
++  bool generated;
++  bool uses_http;
++
++  bool operator==(const FileDetails&) const = default;
++};
++
++class Consent : public base::SupportsUserData::Data {
++ public:
++  explicit Consent(FileDetails details) : details(std::move(details)) {}
++  const FileDetails details;
++};
++
++FileDetails DescribeFile(const DownloadItem& item,
++                         const download::DownloadTargetInfo& target) {
++  const GURL& url = item.GetURL();
++  const bool generated = url.SchemeIsBlob() || url.SchemeIs(url::kDataScheme);
++  url::Origin source;
++  if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsBlob()) {
++    source = url::Origin::Create(url);
++  }
++  if (generated && source.opaque() && item.GetRequestInitiator()) {
++    source = *item.GetRequestInitiator();
++  }
++  std::optional<base::ByteSize> announced_size;
++  if (item.GetTotalBytes() > 0) {
++    announced_size =
++        base::ByteSize(static_cast<uint64_t>(item.GetTotalBytes()));
++  } else if (const auto& headers = item.GetResponseHeaders()) {
++    announced_size = headers->GetContentLength();
++  }
++  return {
++      .name = target.target_path.BaseName(),
++      .mime = item.GetOriginalMimeType(),
++      .source = source.GetURL().SchemeIsHTTPOrHTTPS()
++                    ? std::optional(std::move(source))
++                    : std::nullopt,
++      .announced_size = announced_size,
++      .generated = generated,
++      .uses_http = std::ranges::any_of(
++          item.GetUrlChain(),
++          [](const GURL& hop) { return hop.SchemeIs(url::kHttpScheme); }),
++  };
++}
++
++std::u16string DisplayText(std::u16string text) {
++  base::ReplaceChars(text, u"\r\n\v\f\t\u0085\u2028\u2029", u"\uFFFD", &text);
++  base::i18n::SanitizeUserSuppliedString(&text);
++  return text;
++}
++
++bool CanParentDialog(const BrowserWindowInterface* browser, Profile& profile) {
++  return browser && browser->GetProfile() == &profile &&
++         !browser->IsDeleteScheduled() && browser->GetWindow() &&
++         browser->GetWindow()->GetNativeWindow();
++}
++
++BrowserWindowInterface* FindWindow(Profile& profile, DownloadItem& item) {
++  auto* windows = GlobalBrowserCollection::GetInstance();
++  if (auto* contents =
++          content::DownloadItemUtils::GetOriginalWebContents(&item)) {
++    auto* browser = windows->FindBrowserWithTab(contents);
++    if (CanParentDialog(browser, profile)) {
++      return browser;
++    }
++  }
++
++  BrowserWindowInterface* result = nullptr;
++  windows->ForEach(
++      [&](BrowserWindowInterface* browser) {
++        if (!CanParentDialog(browser, profile)) {
++          return true;
++        }
++        result = browser;
++        return false;
++      },
++      BrowserCollection::Order::kActivation);
++  return result;
++}
++
++void CancelTarget(download::DownloadTargetInfo target,
++                  download::DownloadTargetCallback callback) {
++  target.interrupt_reason = download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
++  std::move(callback).Run(std::move(target));
++}
++
++struct ReputationStyle {
++  int message;
++  const gfx::VectorIcon& icon;
++  ui::ColorId color;
++};
++
++ReputationStyle GetReputationStyle(
++    DomainReputation::Classification classification) {
++  using Classification = DomainReputation::Classification;
++  switch (classification) {
++    case Classification::kFavorable:
++      return {IDS_PH_DOWNLOAD_REPUTATION_FAVORABLE,
++              vector_icons::kShieldCheckIcon, ui::kColorAlertLowSeverity};
++    case Classification::kCaution:
++      return {IDS_PH_DOWNLOAD_REPUTATION_CAUTION, vector_icons::kShieldIcon,
++              ui::kColorAlertMediumSeverityText};
++    case Classification::kSuspect:
++      return {IDS_PH_DOWNLOAD_REPUTATION_SUSPECT, vector_icons::kWarningIcon,
++              ui::kColorAlertMediumSeverityText};
++    case Classification::kDangerous:
++      return {IDS_PH_DOWNLOAD_REPUTATION_DANGEROUS,
++              vector_icons::kShieldCrossIcon, ui::kColorAlertHighSeverity};
++    case Classification::kUnknown:
++      return {IDS_PH_DOWNLOAD_REPUTATION_PROVISIONAL,
++              vector_icons::kShieldQuestionIcon, ui::kColorSysOnSurfaceVariant};
++  }
++}
++
++class ConfirmationDialog : public views::DialogDelegate {
++ public:
++  explicit ConfirmationDialog(const FileDetails& details) {
++    SetTitle(l10n_util::GetStringUTF16(IDS_PH_DOWNLOAD_TITLE));
++    SetModalType(ui::mojom::ModalType::kWindow);
++    SetOwnershipOfNewWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++    SetDefaultButton(static_cast<int>(DialogButton::kCancel));
++    SetButtonStyle(DialogButton::kCancel, ui::ButtonStyle::kDefault);
++    SetButtonStyle(DialogButton::kOk, ui::ButtonStyle::kTonal);
++    SetButtonLabel(DialogButton::kOk,
++                   l10n_util::GetStringUTF16(IDS_PH_DOWNLOAD_SAVE));
++
++    set_fixed_width(456);
++    set_margins(views::LayoutProvider::Get()->GetDialogInsetsForContentType(
++        views::DialogContentType::kControl,
++        views::DialogContentType::kControl));
++    auto* content = SetContentsView(std::make_unique<views::View>());
++    content->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 14));
++    AddFileCard(*content, details);
++    AddReputationCard(*content);
++    UpdateReputation(kUnavailable);
++  }
++
++  void ShowLookupInProgress() {
++    SetButtonEnabled(DialogButton::kOk, false);
++    UpdateReputation({IDS_PH_DOWNLOAD_REPUTATION_CHECKING,
++                      vector_icons::kShieldIcon,
++                      ui::kColorSysOnSurfaceVariant});
++  }
++
++  void ShowReputation(std::optional<DomainReputation> reputation) {
++    if (!reputation) {
++      UpdateReputation(kUnavailable);
++    } else if (!reputation->has_signals) {
++      UpdateReputation({IDS_PH_DOWNLOAD_REPUTATION_UNKNOWN,
++                        vector_icons::kShieldQuestionIcon,
++                        ui::kColorSysOnSurfaceVariant});
++    } else {
++      UpdateReputation(GetReputationStyle(reputation->classification),
++                       reputation->score);
++    }
++    SetButtonEnabled(DialogButton::kOk, true);
++  }
++
++ private:
++  static constexpr ReputationStyle kUnavailable = {
++      IDS_PH_DOWNLOAD_REPUTATION_UNAVAILABLE, vector_icons::kShieldQuestionIcon,
++      ui::kColorSysOnSurfaceVariant};
++
++  static views::Label* AddLabel(views::View& parent,
++                                std::u16string text,
++                                int style,
++                                ui::ColorId color = ui::kColorSysOnSurface) {
++    auto* label = parent.AddChildView(std::make_unique<views::Label>(
++        std::move(text), views::style::CONTEXT_DIALOG_BODY_TEXT, style));
++    label->SetMultiLine(true);
++    label->SetAllowCharacterBreak(true);
++    label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    label->SetEnabledColor(color);
++    return label;
++  }
++
++  static void AddField(views::View& field, int label_id, std::u16string value) {
++    field.SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 3));
++    AddLabel(field, l10n_util::GetStringUTF16(label_id),
++             views::style::STYLE_CAPTION_BOLD, ui::kColorSysOnSurfaceVariant);
++    AddLabel(field, std::move(value), views::style::STYLE_BODY_3);
++  }
++
++  void AddFileCard(views::View& content, const FileDetails& details) {
++    auto* card = content.AddChildView(std::make_unique<views::View>());
++    card->SetBackground(
++        views::CreateRoundedRectBackground(ui::kColorSysSurfaceContainer, 14));
++    card->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 12));
++
++    auto* identity = card->AddChildView(std::make_unique<views::View>());
++    auto* identity_layout =
++        identity->SetLayoutManager(std::make_unique<views::BoxLayout>(
++            views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 12));
++    identity_layout->set_cross_axis_alignment(views::LayoutAlignment::kCenter);
++    auto* icon = identity->AddChildView(std::make_unique<views::ImageView>());
++    icon->SetImage(ui::ImageModel::FromVectorIcon(
++        vector_icons::kDownloadIcon, ui::kColorSysOnPrimaryContainer, 22));
++    icon->SetPreferredSize(gfx::Size(40, 40));
++    icon->SetBackground(
++        views::CreateRoundedRectBackground(ui::kColorSysPrimaryContainer, 12));
++    auto* name =
++        AddLabel(*identity, DisplayText(details.name.LossyDisplayName()),
++                 views::style::STYLE_HEADLINE_5);
++    name->SetFontList(
++        name->font_list().DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
++    identity_layout->SetFlexForView(name, 1);
++
++    card->AddChildView(std::make_unique<views::Separator>())
++        ->SetColorId(ui::kColorSysDivider);
++
++    AddField(*card->AddChildView(std::make_unique<views::View>()),
++             details.generated ? IDS_PH_DOWNLOAD_GENERATED_SOURCE
++                               : IDS_PH_DOWNLOAD_SOURCE,
++             details.source
++                 ? base::i18n::GetDisplayStringInLTRDirectionality(
++                       url_formatter::FormatOriginForSecurityDisplay(
++                           *details.source))
++                 : l10n_util::GetStringUTF16(IDS_PH_DOWNLOAD_SOURCE_UNKNOWN));
++
++    auto* metadata = card->AddChildView(std::make_unique<views::View>());
++    metadata->SetLayoutManager(std::make_unique<views::TableLayout>())
++        ->AddColumn(views::LayoutAlignment::kStretch,
++                    views::LayoutAlignment::kStart, 1,
++                    views::TableLayout::ColumnSize::kFixed, 0, 0)
++        .AddPaddingColumn(0, 18)
++        .AddColumn(views::LayoutAlignment::kStretch,
++                   views::LayoutAlignment::kStart, 1,
++                   views::TableLayout::ColumnSize::kFixed, 0, 0)
++        .AddRows(1, 0);
++    const auto unknown = l10n_util::GetStringUTF16(IDS_PH_DOWNLOAD_UNKNOWN);
++    AddField(*metadata->AddChildView(std::make_unique<views::View>()),
++             IDS_PH_DOWNLOAD_TYPE,
++             details.mime.empty()
++                 ? unknown
++                 : DisplayText(base::UTF8ToUTF16(details.mime)));
++    AddField(*metadata->AddChildView(std::make_unique<views::View>()),
++             IDS_PH_DOWNLOAD_SIZE,
++             details.announced_size ? ui::FormatBytes(*details.announced_size)
++                                    : unknown);
++
++    if (details.uses_http) {
++      auto* warning = card->AddChildView(std::make_unique<views::View>());
++      auto* warning_layout =
++          warning->SetLayoutManager(std::make_unique<views::BoxLayout>(
++              views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 8));
++      warning_layout->set_cross_axis_alignment(views::LayoutAlignment::kCenter);
++      auto* warning_icon =
++          warning->AddChildView(std::make_unique<views::ImageView>());
++      warning_icon->SetImage(ui::ImageModel::FromVectorIcon(
++          vector_icons::kWarningIcon, ui::kColorAlertMediumSeverityText, 18));
++      warning_layout->SetFlexForView(
++          AddLabel(*warning, l10n_util::GetStringUTF16(IDS_PH_DOWNLOAD_HTTP),
++                   views::style::STYLE_BODY_3_MEDIUM,
++                   ui::kColorAlertMediumSeverityText),
++          1);
++    }
++  }
++
++  void AddReputationCard(views::View& content) {
++    auto* card = content.AddChildView(std::make_unique<views::View>());
++    card->SetBorder(
++        views::CreateRoundedRectBorder(1, 14, ui::kColorSysDivider));
++    auto* row = card->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(12, 14),
++        12));
++    row->set_cross_axis_alignment(views::LayoutAlignment::kCenter);
++    reputation_icon_ = card->AddChildView(std::make_unique<views::ImageView>());
++
++    auto* description = card->AddChildView(std::make_unique<views::View>());
++    description->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 3));
++    row->SetFlexForView(description, 1);
++    AddLabel(*description,
++             l10n_util::GetStringUTF16(IDS_PH_DOWNLOAD_REPUTATION_TITLE),
++             views::style::STYLE_BODY_3_BOLD);
++    reputation_label_ = AddLabel(*description, {}, views::style::STYLE_BODY_3);
++
++    score_label_ = AddLabel(*card, {}, views::style::STYLE_BODY_2_BOLD);
++    score_label_->SetMultiLine(false);
++    score_label_->SetBackground(
++        views::CreateRoundedRectBackground(ui::kColorSysSurfaceContainer, 9));
++    score_label_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, 9)));
++  }
++
++  void UpdateReputation(const ReputationStyle& style,
++                        std::optional<int> score = std::nullopt) {
++    reputation_icon_->SetImage(
++        ui::ImageModel::FromVectorIcon(style.icon, style.color, 22));
++    reputation_label_->SetText(l10n_util::GetStringUTF16(style.message));
++    reputation_label_->SetEnabledColor(style.color);
++    score_label_->SetVisible(score.has_value());
++    if (score) {
++      score_label_->SetText(l10n_util::GetStringFUTF16(
++          IDS_PH_DOWNLOAD_REPUTATION_SCORE, base::NumberToString16(*score)));
++    }
++  }
++
++  raw_ptr<views::ImageView> reputation_icon_ = nullptr;
++  raw_ptr<views::Label> reputation_label_ = nullptr;
++  raw_ptr<views::Label> score_label_ = nullptr;
++};
++
++}  // namespace
++
++class PhDownloadConfirmation::Request : public DownloadItem::Observer,
++                                        public views::WidgetObserver {
++ public:
++  Request(BrowserWindowInterface& browser,
++          DownloadItem& item,
++          download::DownloadTargetInfo target,
++          FileDetails details,
++          download::DownloadTargetCallback callback)
++      : window_id_(browser.GetSessionID()),
++        browser_(browser.GetWeakPtr()),
++        item_(&item),
++        target_(std::move(target)),
++        details_(std::move(details)),
++        callback_(std::move(callback)) {
++    item_observation_.Observe(&item);
++    browser_close_ = browser.RegisterBrowserDidClose(
++        base::BindRepeating(&Request::OnBrowserClosed, weak_.GetWeakPtr()));
++  }
++
++  ~Request() override = default;
++
++  SessionID window_id() const { return window_id_; }
++  base::WeakPtr<Request> GetWeakPtr() { return weak_.GetWeakPtr(); }
++
++  void Show() {
++    if (started_ || finishing_) {
++      return;
++    }
++    started_ = true;
++    if (!browser_ || browser_->IsDeleteScheduled() || !item_ ||
++        item_->GetState() != DownloadItem::IN_PROGRESS ||
++        !browser_->GetWindow() || !browser_->GetWindow()->GetNativeWindow()) {
++      Cancel();
++      return;
++    }
++
++    auto weak = weak_.GetWeakPtr();
++    if (auto* contents = content::DownloadItemUtils::GetWebContents(item_)) {
++      auto fullscreen =
++          contents->ForSecurityDropFullscreen(display::kInvalidDisplayId);
++      if (!weak || finishing_) {
++        return;
++      }
++      if (!fullscreen || !browser_ || browser_->IsDeleteScheduled() ||
++          !browser_->GetWindow() || !browser_->GetWindow()->GetNativeWindow()) {
++        Cancel();
++        return;
++      }
++      fullscreen_ = std::move(*fullscreen);
++    }
++
++    dialog_ = std::make_unique<ConfirmationDialog>(details_);
++    dialog_->SetAcceptCallback(
++        base::BindOnce(&Request::Accept, weak_.GetWeakPtr()));
++
++    if (browser_->GetProfile()->IsRegularProfile() && details_.source) {
++      if (auto* activation = ActivationService::Get()) {
++        reputation_lookup_ = activation->LookupDomainReputation(
++            details_.source->host(),
++            base::BindOnce(&Request::OnReputation, weak_.GetWeakPtr()));
++        if (reputation_lookup_) {
++          dialog_->ShowLookupInProgress();
++        }
++      }
++    }
++
++    widget_.reset(constrained_window::CreateBrowserModalDialogViews(
++        dialog_.get(), browser_->GetWindow()->GetNativeWindow()));
++    widget_->MakeCloseSynchronous(
++        base::BindOnce(&Request::OnWidgetClosed, weak_.GetWeakPtr()));
++    widget_observation_.Observe(widget_.get());
++    widget_->Show();
++  }
++
++  void Resolve() {
++    if (accepted_ && item_ && item_->GetState() == DownloadItem::IN_PROGRESS) {
++      item_->SetUserData(&kConsentKey, std::make_unique<Consent>(details_));
++      std::move(callback_).Run(std::move(target_));
++      return;
++    }
++    CancelTarget(std::move(target_), std::move(callback_));
++  }
++
++  void SetFinishedCallback(base::OnceClosure finished) {
++    finished_ = std::move(finished);
++  }
++
++ private:
++  void Accept() { accepted_ = true; }
++
++  void OnReputation(std::optional<DomainReputation> result) {
++    reputation_lookup_.RunAndReset();
++    if (dialog_) {
++      dialog_->ShowReputation(result);
++    }
++  }
++
++  void OnBrowserClosed(BrowserWindowInterface*) { Cancel(); }
++
++  void OnDownloadUpdated(DownloadItem* item) override {
++    if (item->GetState() != DownloadItem::IN_PROGRESS) {
++      Cancel();
++    }
++  }
++
++  void OnDownloadDestroyed(DownloadItem*) override {
++    item_observation_.Reset();
++    item_ = nullptr;
++    Cancel();
++  }
++
++  void OnWidgetDestroying(views::Widget*) override {
++    widget_observation_.Reset();
++    ScheduleFinish();
++  }
++
++  void OnWidgetClosed(views::Widget::ClosedReason) {
++    widget_observation_.Reset();
++    widget_.reset();
++    ScheduleFinish();
++  }
++
++  void Cancel() {
++    accepted_ = false;
++    widget_observation_.Reset();
++    widget_.reset();
++    ScheduleFinish();
++  }
++
++  void ScheduleFinish() {
++    if (finishing_) {
++      return;
++    }
++    finishing_ = true;
++    reputation_lookup_.RunAndReset();
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, std::move(finished_));
++  }
++
++  const SessionID window_id_;
++  const base::WeakPtr<BrowserWindowInterface> browser_;
++  raw_ptr<DownloadItem> item_;
++  download::DownloadTargetInfo target_;
++  FileDetails details_;
++  download::DownloadTargetCallback callback_;
++  base::OnceClosure finished_;
++  bool started_ = false;
++  bool finishing_ = false;
++  bool accepted_ = false;
++  base::CallbackListSubscription browser_close_;
++  base::ScopedObservation<DownloadItem, DownloadItem::Observer>
++      item_observation_{this};
++  base::ScopedClosureRunner fullscreen_;
++  base::ScopedClosureRunner reputation_lookup_;
++  std::unique_ptr<ConfirmationDialog> dialog_;
++  std::unique_ptr<views::Widget> widget_;
++  base::ScopedObservation<views::Widget, views::WidgetObserver>
++      widget_observation_{this};
++  base::WeakPtrFactory<Request> weak_{this};
++};
++
++PhDownloadConfirmation::PhDownloadConfirmation() = default;
++PhDownloadConfirmation::~PhDownloadConfirmation() = default;
++
++// static
++bool PhDownloadConfirmation::AppliesTo(
++    DownloadItem& item,
++    const download::DownloadTargetInfo& target) {
++  const auto source = item.GetDownloadSource();
++  return target.interrupt_reason == download::DOWNLOAD_INTERRUPT_REASON_NONE &&
++         !target.target_path.empty() &&
++         item.GetState() == DownloadItem::IN_PROGRESS &&
++         item.GetDownloadFile() && !item.IsTransient() &&
++         !item.IsSavePackageDownload() &&
++         source != download::DownloadSource::INTERNAL_API &&
++         source != download::DownloadSource::EXTENSION_INSTALLER &&
++         source != download::DownloadSource::OFFLINE_PAGE;
++}
++
++void PhDownloadConfirmation::Confirm(
++    Profile& profile,
++    DownloadItem& item,
++    download::DownloadTargetInfo target,
++    download::DownloadTargetCallback callback) {
++  FileDetails details = DescribeFile(item, target);
++  auto* consent = static_cast<Consent*>(item.GetUserData(&kConsentKey));
++  if (consent && consent->details == details) {
++    std::move(callback).Run(std::move(target));
++    return;
++  }
++  item.RemoveUserData(&kConsentKey);
++
++  auto* window = FindWindow(profile, item);
++  if (!window) {
++    CancelTarget(std::move(target), std::move(callback));
++    return;
++  }
++
++  auto request =
++      std::make_unique<Request>(*window, item, std::move(target),
++                                std::move(details), std::move(callback));
++  request->SetFinishedCallback(base::BindOnce(
++      &PhDownloadConfirmation::Finish, weak_.GetWeakPtr(), request.get()));
++  requests_.push_back(std::move(request));
++  SchedulePresentation();
++}
++
++void PhDownloadConfirmation::Finish(Request* request) {
++  auto entry =
++      std::ranges::find(requests_, request, &std::unique_ptr<Request>::get);
++  CHECK(entry != requests_.end());
++  auto finished = std::move(*entry);
++  requests_.erase(entry);
++  SchedulePresentation();
++  finished->Resolve();
++}
++
++void PhDownloadConfirmation::SchedulePresentation() {
++  if (!presentation_scheduled_) {
++    presentation_scheduled_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&PhDownloadConfirmation::PresentNext,
++                                  weak_.GetWeakPtr()));
++  }
++}
++
++void PhDownloadConfirmation::PresentNext() {
++  presentation_scheduled_ = false;
++  std::set<SessionID> shown;
++  std::vector<base::WeakPtr<Request>> next;
++  for (const auto& request : requests_) {
++    if (shown.insert(request->window_id()).second) {
++      next.push_back(request->GetWeakPtr());
++    }
++  }
++  for (const auto& request : next) {
++    if (request) {
++      request->Show();
++    }
++  }
++}

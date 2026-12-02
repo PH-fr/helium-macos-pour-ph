@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<grit latest_public_release="0" current_release="1">
+  <outputs>
+    <output filename="grit/ph_activation_resources.h" type="rc_header">
+      <emit emit_type="prepend"></emit>
+    </output>
+    <output filename="ph_activation_resources.pak" type="data_package" />
+  </outputs>
+  <release seq="1">
+    <includes>
+      <include name="IDR_PH_ACTIVATION_HTML" file="resources/activation.html" type="BINDATA" />
+      <include name="IDR_PH_ACTIVATION_CSS" file="resources/activation.css" type="BINDATA" />
+      <include name="IDR_PH_ACTIVATION_JS" file="resources/activation.js" type="BINDATA" />
+      <include name="IDR_PH_ACTIVATION_LOGO" file="resources/ph.svg" type="BINDATA" />
+      <include name="IDR_PH_SIDEBAR_LOGO" file="resources/sidebar-logo.png" type="BINDATA" />
+      <include name="IDR_PH_ACTIVATION_DM_SANS" file="resources/dm-sans.woff2" type="BINDATA" />
+      <include name="IDR_PH_ACTIVATION_FRAUNCES" file="resources/fraunces.woff2" type="BINDATA" />
+      <include name="IDR_PH_HOME_HTML" file="resources/home.html" type="BINDATA" />
+      <include name="IDR_PH_HOME_JS" file="resources/home.js" type="BINDATA" />
+      <include name="IDR_PH_HOME_CSS" file="resources/home.css" type="BINDATA" />
+    </includes>
+  </release>
+</grit>

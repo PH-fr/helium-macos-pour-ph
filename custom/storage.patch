@@ -1,0 +1,47 @@
+--- a/components/os_crypt/common/keychain_password_mac.mm
++++ b/components/os_crypt/common/keychain_password_mac.mm
+@@ -4,8 +4,10 @@
+ 
+ #include "components/os_crypt/common/keychain_password_mac.h"
+ 
++#import <Foundation/Foundation.h>
+ #import <Security/Security.h>
+ 
++#include "base/apple/bundle_locations.h"
+ #include "base/apple/osstatus_logging.h"
+ #include "base/apple/scoped_cftyperef.h"
+ #include "base/base64.h"
+@@ -33,6 +35,15 @@
+ // locale changes we DO NOT LOCALIZE.
+ const char kDefaultServiceName[] = "Helium Storage Key";
+ const char kDefaultAccountName[] = "Helium";
++const char kPhServiceName[] = "ph Storage Key";
++const char kPhAccountName[] = "ph";
++
++bool UsesPhStorage() {
++  // The ph wrapper opts into a fresh profile and its paired Keychain item.
++  // Helium continues using the original item for its existing profiles.
++  return [@"ph" isEqual:[base::apple::OuterBundle()
++                           objectForInfoDictionaryKey:@"CrProductDirName"]];
++}
+ 
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+@@ -67,13 +78,15 @@
+ 
+ // static
+ KeychainPassword::KeychainNameType& KeychainPassword::GetServiceName() {
+-  static KeychainNameContainerType service_name(kDefaultServiceName);
++  static KeychainNameContainerType service_name(
++      UsesPhStorage() ? kPhServiceName : kDefaultServiceName);
+   return *service_name;
+ }
+ 
+ // static
+ KeychainPassword::KeychainNameType& KeychainPassword::GetAccountName() {
+-  static KeychainNameContainerType account_name(kDefaultAccountName);
++  static KeychainNameContainerType account_name(
++      UsesPhStorage() ? kPhAccountName : kDefaultAccountName);
+   return *account_name;
+ }
+ 

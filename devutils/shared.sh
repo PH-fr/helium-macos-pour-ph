@@ -11,9 +11,53 @@ fi
 source "$_root_dir/env.sh"
 
 helium_resources() {
-  python3 "$_main_repo/utils/generate_resources.py" "$_main_repo/resources/generate_resources.txt" "$_main_repo/resources"
-  python3 "$_main_repo/utils/replace_resources.py" "$_root_dir/resources/platform_resources.txt" "$_root_dir/resources" "$_src_dir"
+  python3 "$_main_repo/utils/generate_resources.py" "$_main_repo/resources/generate_resources.txt" "$_main_repo/resources" || return
+  python3 "$_main_repo/utils/replace_resources.py" "$_root_dir/resources/platform_resources.txt" "$_root_dir/resources" "$_src_dir" || return
   python3 "$_main_repo/utils/replace_resources.py" "$_main_repo/resources/helium_resources.txt" "$_main_repo/resources" "$_src_dir"
+}
+
+apply_custom_patch() {
+  local patch_file="$1"
+  shift
+  local patch_command=(/usr/bin/patch -d "$_src_dir" -p1 -f -s "$@" -i "$patch_file")
+  if "${patch_command[@]}" --dry-run >/dev/null 2>&1; then
+    "${patch_command[@]}" || return
+  elif ! "${patch_command[@]}" --dry-run -R >/dev/null 2>&1; then
+    echo "Unable to apply $patch_file to $_src_dir" >&2
+    return 1
+  fi
+}
+
+install_ph_overlay() (
+  local overlay="$1" assets="${PH_HOME_ASSETS_DIR:-}"
+  local dashboard="${PH_DASHBOARD_SOURCE_DIR:-$_root_dir/../ph.fr}"
+  if [ -z "$assets" ]; then
+    if [ -z "${PH_DASHBOARD_SOURCE_DIR:-}" ] && [ ! -f "$dashboard/vite.browser-home.config.ts" ]; then
+      dashboard="$_root_dir/../../7-fr/ph.fr"
+    fi
+    if [ ! -f "$dashboard/vite.browser-home.config.ts" ]; then
+      echo 'Set PH_DASHBOARD_SOURCE_DIR to ph.fr or PH_HOME_ASSETS_DIR to its compiled browser home.' >&2
+      return 1
+    fi
+    assets=$(mktemp -d "${TMPDIR:-/tmp}/ph-home.XXXXXXXX") || return
+    trap 'rm -rf -- "$assets"' EXIT
+    npm --prefix "$dashboard" run build:browser-home -- --outDir "$assets" || return
+  fi
+  python3 "$_root_dir/devutils/install_ph_activation.py" "$overlay" "$_src_dir" "$assets"
+)
+
+helium_custom() {
+  local custom_dir="$_root_dir/custom"
+  install_ph_overlay "$custom_dir/activation/chromium" &&
+    apply_custom_patch "$custom_dir/webui.patch" &&
+    apply_custom_patch "$custom_dir/activation/activation.patch" &&
+    apply_custom_patch "$custom_dir/ghostery-lab.patch" &&
+    apply_custom_patch "$custom_dir/vaultwarden-lab.patch" -F 0 &&
+    apply_custom_patch "$custom_dir/storage.patch" &&
+    apply_custom_patch "$custom_dir/downloads.patch" &&
+    apply_custom_patch "$custom_dir/sidebar.patch" &&
+  python3 "$_root_dir/devutils/apply_custom_strings.py" "$custom_dir" "$_src_dir" &&
+    python3 "$_main_repo/utils/replace_resources.py" "$custom_dir/resources.txt" "$custom_dir" "$_src_dir"
 }
 
 fetch_sources() {
@@ -45,20 +89,20 @@ fetch_sources() {
 }
 
 prepare_sources() {
-  rm -rf "$_src_dir/out"
+  rm -rf "$_src_dir/out" || return
   fetch_sources "${1:-true}" || return
 
-  mkdir -p "$_out_dir"
-  python3 "$_main_repo/utils/prune_binaries.py" --keep-build-dependencies "$_src_dir" "$_main_repo/pruning.list"
+  mkdir -p "$_out_dir" || return
+  python3 "$_main_repo/utils/prune_binaries.py" --keep-build-dependencies "$_src_dir" "$_main_repo/pruning.list" || return
 
-  python3 "$_main_repo/utils/patches.py" apply "$_src_dir" "$_main_repo/patches" "$_root_dir/patches"
-  python3 "$_main_repo/utils/domain_substitution.py" apply -r "$_main_repo/domain_regex.list" -f "$_main_repo/domain_substitution.list" "$_src_dir"
-  python3 "$_main_repo/utils/name_substitution.py" --sub -t "$_src_dir"
-  python3 "$_main_repo/utils/i18n_apply.py" -t "$_src_dir"
+  python3 "$_main_repo/utils/patches.py" apply "$_src_dir" "$_main_repo/patches" "$_root_dir/patches" || return
+  python3 "$_main_repo/utils/domain_substitution.py" apply -r "$_main_repo/domain_regex.list" -f "$_main_repo/domain_substitution.list" "$_src_dir" || return
+  python3 "$_main_repo/utils/name_substitution.py" --sub -t "$_src_dir" || return
+  python3 "$_main_repo/utils/i18n_apply.py" -t "$_src_dir" || return
   python3 "$_main_repo/utils/helium_version.py" \
-    --tree "$_main_repo" --platform-tree "$_root_dir" --chromium-tree "$_src_dir"
+    --tree "$_main_repo" --platform-tree "$_root_dir" --chromium-tree "$_src_dir" || return
 
-  helium_resources
+  helium_resources && helium_custom
 }
 
 write_gn_args() {
@@ -71,6 +115,31 @@ write_gn_args() {
   mkdir -p "$_out_dir"
   cat "$_main_repo/flags.gn" "$_root_dir/flags.macos.gn" > "$args"
   printf 'target_cpu = "%s"\n' "$target_cpu" >> "$args"
+
+  local activation_origin_pattern='^https://[a-z0-9.-]+(:[0-9]{1,5})?/?$'
+  local activation_group_pattern='^[A-Za-z0-9._-]+$'
+  if [ -n "${PH_ACTIVATION_SERVER_ORIGIN:-}" ]; then
+    if [[ ! "$PH_ACTIVATION_SERVER_ORIGIN" =~ $activation_origin_pattern ]]; then
+      echo 'Invalid PH_ACTIVATION_SERVER_ORIGIN. Expected an HTTPS origin.' >&2
+      return 2
+    fi
+    printf 'ph_activation_server_origin = "%s"\n' "$PH_ACTIVATION_SERVER_ORIGIN" >> "$args"
+  fi
+  if [ -n "${PH_ACTIVATION_KEYCHAIN_ACCESS_GROUP:-}" ]; then
+    if [[ ! "$PH_ACTIVATION_KEYCHAIN_ACCESS_GROUP" =~ $activation_group_pattern ]]; then
+      echo 'Invalid PH_ACTIVATION_KEYCHAIN_ACCESS_GROUP.' >&2
+      return 2
+    fi
+    printf 'ph_activation_keychain_access_group = "%s"\n' "$PH_ACTIVATION_KEYCHAIN_ACCESS_GROUP" >> "$args"
+  fi
+  local configuration_root_pattern='^[A-Za-z0-9_-]{43}$'
+  if [ -n "${PH_CONFIGURATION_ROOT_PUBLIC_KEY:-}" ]; then
+    if [[ ! "$PH_CONFIGURATION_ROOT_PUBLIC_KEY" =~ $configuration_root_pattern ]]; then
+      echo 'Invalid PH_CONFIGURATION_ROOT_PUBLIC_KEY. Expected a raw Ed25519 public key in base64url.' >&2
+      return 2
+    fi
+    printf 'ph_configuration_root_public_key = "%s"\n' "$PH_CONFIGURATION_ROOT_PUBLIC_KEY" >> "$args"
+  fi
 
   if [ "$mode" = ci ]; then
     if [ -n "${PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64:-}" ]; then
@@ -122,7 +191,7 @@ gn_gen() {
 }
 
 configure_build() {
-  write_gn_args "$1" "$2"
+  write_gn_args "$1" "$2" || return
   gn_gen
 }
 

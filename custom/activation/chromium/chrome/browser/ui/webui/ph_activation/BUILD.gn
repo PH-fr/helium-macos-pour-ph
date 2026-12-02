@@ -1,0 +1,15 @@
+# ph Browser customization.
+source_set("ph_activation") {
+  sources = [ "activation_ui.cc" ]
+  public = [ "activation_ui.h" ]
+  public_deps = [ "//content/public/browser" ]
+  deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/ph_activation",
+    "//components/ph_activation:resources",
+    "//services/network/public/mojom",
+    "//ui/base",
+    "//url",
+  ]
+}
