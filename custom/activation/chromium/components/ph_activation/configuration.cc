@@ -99,23 +99,61 @@ bool Organization(const base::DictValue& dict) {
          Plain(Text(dict, "name"), 512);
 }
 
-bool Links(const base::ListValue& links) {
+bool HexColor(std::string_view color) {
+  return color.size() == 7 && color[0] == '#' &&
+         std::ranges::all_of(color.substr(1), base::IsHexDigit<char>);
+}
+
+bool Links(const base::ListValue& links, bool complete) {
   std::set<std::string_view> ids;
   return links.size() <= 160 && std::ranges::all_of(links, [&](const auto& value) {
     const auto* link = value.GetIfDict();
-    if (!link || link->size() != 4) {
+    if (!link || link->size() != (complete ? 6u : 4u)) {
       return false;
     }
     const auto id = Text(*link, "id");
     return Identifier(id) && ids.insert(id).second &&
            Plain(Text(*link, "name"), 400) && SafeLink(*link, false) &&
-           NullOrPlain(*link, "description", 2048);
+           NullOrPlain(*link, "description", 2048) &&
+           (!complete || (Identifier(Text(*link, "icon")) &&
+                          (HexColor(Text(*link, "color")) ||
+                           (link->Find("color") && link->Find("color")->is_none()))));
+  });
+}
+
+bool CompleteItem(const base::DictValue& item, std::string_view type) {
+  constexpr std::string_view kTypes[] = {
+      "shortcut-list", "security", "ghostery", "versions", "ph-home",
+      "password-vault", "shortcuts", "group-apps", "group-news",
+      "pharmacy-news", "agenda", "clock", "weather", "news",
+      "pharmacy-stats", "support", "notes", "tasks"};
+  const auto* settings = item.FindDict("settings");
+  const auto* links = item.FindList("links");
+  if (item.size() != 10 || !Identifier(Text(item, "icon")) ||
+      !std::ranges::contains(kTypes, type) || !settings || !links ||
+      !Links(*links, true) || (type != "shortcut-list" && !links->empty())) {
+    return false;
+  }
+  return std::ranges::all_of(*settings, [type](const auto& entry) {
+    const auto [key, value] = entry;
+    const auto* text = value.GetIfString();
+    if (!text) {
+      return false;
+    }
+    if (type == "clock" && key == "timezone") {
+      return Plain(*text, 80);
+    }
+    if (type == "weather" && key == "city") {
+      return Plain(*text, 280);
+    }
+    return type == "weather" && key == "communeCode" && text->size() == 5 &&
+           Identifier(*text);
   });
 }
 
 bool Items(const base::ListValue& items,
-           std::set<std::string_view>& widget_ids) {
-  return items.size() <= 120 &&
+           std::set<std::string_view>& widget_ids, bool complete) {
+  return items.size() <= (complete ? 2000u : 120u) &&
          std::ranges::all_of(items, [&](const auto& value) {
            const auto* item = value.GetIfDict();
            if (!item) {
@@ -133,9 +171,12 @@ bool Items(const base::ListValue& items,
                (mode != "optional" && mode != "mandatory" && mode != "fixed")) {
              return false;
            }
+           if (complete) {
+             return CompleteItem(*item, type);
+           }
            if (type == "shortcuts") {
              const auto* links = item->FindList("links");
-             return item->size() == 8 && links && Links(*links);
+             return item->size() == 8 && links && Links(*links, false);
            }
            return item->size() == 7 &&
                   (type == "news" || type == "announcement");
@@ -148,16 +189,16 @@ bool Dashboard(const base::DictValue& dict) {
   const auto* announcements = dict.FindList("announcements");
   const auto* sources = dict.FindDict("sources");
   const base::Version minimum(Text(dict, "min_portal"));
-  if (dict.size() != 6 || dict.FindInt("schema_version") != 1 || !theme ||
-      !pages || pages->size() > 64 || !announcements ||
-      announcements->size() > 100 || !sources || sources->size() > 64 ||
-      !minimum.IsValid() || minimum > base::Version("1.0.0")) {
+  const int schema = dict.FindInt("schema_version").value_or(0);
+  const bool complete = schema == 2;
+  if (dict.size() != 6 || (schema != 1 && !complete) || !theme ||
+      !pages || pages->size() > (complete ? 528u : 64u) || !announcements ||
+      announcements->size() > 100 || !sources || sources->size() > (complete ? 66u : 64u) ||
+      !minimum.IsValid() || minimum > base::Version(complete ? "2.0.0" : "1.0.0")) {
     return false;
   }
   const auto accent = Text(*theme, "accent");
-  if (!theme->empty() &&
-      (theme->size() != 1 || accent.size() != 7 || accent[0] != '#' ||
-       !std::ranges::all_of(accent.substr(1), base::IsHexDigit<char>))) {
+  if (!theme->empty() && (theme->size() != 1 || !HexColor(accent))) {
     return false;
   }
   for (const auto [scope, value] : *sources) {
@@ -176,15 +217,24 @@ bool Dashboard(const base::DictValue& dict) {
     const auto* items = page->FindList("items");
     if (!Identifier(id) || !page_ids.insert(id).second ||
         !Plain(Text(*page, "title"), 240) || !items ||
-        !Items(*items, widget_ids)) {
+        !Items(*items, widget_ids, complete)) {
       return false;
     }
   }
   std::set<std::string_view> notices;
   return std::ranges::all_of(*announcements, [&](const auto& value) {
     const auto* notice = value.GetIfDict();
-    if (!notice || notice->size() != 8) {
+    if (!notice || notice->size() != (complete ? 10u : 8u)) {
       return false;
+    }
+    if (complete) {
+      const auto* image = notice->Find("image");
+      if (!Plain(Text(*notice, "issuer_scope"), 64) || !image ||
+          (!image->is_none() &&
+           (!image->is_string() || image->GetString().size() > 512 ||
+            !GURL(image->GetString()).SchemeIs("https")))) {
+        return false;
+      }
     }
     const auto id = Text(*notice, "id");
     const auto importance = Text(*notice, "importance");
@@ -348,6 +398,7 @@ std::optional<Configuration> VerifyConfiguration(
                        *issued, *expires,
                        base::DictValue()
                            .Set("version", version)
+                           .Set("revision", revision)
                            .Set("pharmacy", pharmacy->Clone())
                            .Set("groups", groups->Clone())
                            .Set("dashboard", dashboard->Clone())};

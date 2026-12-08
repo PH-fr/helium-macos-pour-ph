@@ -1,5 +1,5 @@
 # Déposer les fichiers dans custom/assets, puis décommenter les lignes correspondantes.
 # assets/logo-32.png chrome/app/theme/default_100_percent/chromium/product_logo_32.png
 # assets/logo-64.png chrome/app/theme/default_200_percent/chromium/product_logo_32.png
-# assets/app.icns chrome/app/theme/chromium/mac/app.icns
-# assets/Assets.car chrome/app/theme/chromium/mac/Assets.car
+assets/app.icns chrome/app/theme/chromium/mac/app.icns
+assets/Assets.car chrome/app/theme/chromium/mac/Assets.car

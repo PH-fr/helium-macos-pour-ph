@@ -1,0 +1,131 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -23,6 +24,10 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/toolbar/ph_cyber_demo_button.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/actor/ui/actor_ui_metrics.h"
+ #include "chrome/browser/command_updater.h"
+@@ -672,6 +677,12 @@
+     pinned_toolbar_actions_ = toolbar_webview_->GetPinnedToolbarActions();
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (auto demo = CreatePhCyberDemoButton(browser_)) {
++    AddChildView(std::move(demo));
++  }
++#endif
++
+   if (IsChromeLabsEnabled()) {
+     UpdateChromeLabsNewBadgePrefs(browser_->GetProfile());
+ 
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -220,6 +220,8 @@
+ 
+   if (is_mac) {
+     sources += [
++      "ph_cyber_demo_button.cc",
++      "ph_cyber_demo_button.h",
+       "webui_toolbar_web_view_util_mac.h",
+       "webui_toolbar_web_view_util_mac.mm",
+     ]
+@@ -383,6 +385,14 @@
+     "//ui/native_theme",
+     "//ui/views/controls/webview",
+   ]
++  if (is_mac) {
++    deps += [
++      "//chrome/browser/ui/navigator",
++      "//chrome/browser/ui/views/side_panel",
++      "//chrome/browser/ui/webui/ph_activation",
++    ]
++  }
++
+ 
+   if (use_aura) {
+     deps += [ "//ui/aura" ]
+--- a/chrome/browser/ui/side_panel/side_panel_entry_id.h
++++ b/chrome/browser/ui/side_panel/side_panel_entry_id.h
+@@ -26,6 +26,7 @@
+   V(kFeed, kActionSidePanelShowFeed, "Feed")                                  \
+   V(kWebView, std::nullopt, "WebView")                                        \
+   V(kContextualTasks, kActionSidePanelShowContextualTasks, "ContextualTasks") \
++  V(kPhCyberDemo, std::nullopt, "PhCyberDemo")                                   \
+   /* Contextual Entries */                                                    \
+   V(kSideSearch, kActionSidePanelShowSideSearch, "SideSearch")                \
+   V(kLens, kActionSidePanelShowLens, "Lens")                                  \
+--- a/tools/metrics/histograms/metadata/browser/histograms.xml
++++ b/tools/metrics/histograms/metadata/browser/histograms.xml
+@@ -70,6 +70,7 @@
+   <variant name="LensOverlayResults" summary="lens overlay results"/>
+   <variant name="MerchantTrust" summary="merchant trust"/>
+   <variant name="Performance" summary="performance"/>
++  <variant name="PhCyberDemo" summary="ph cybersecurity demonstration"/>
+   <variant name="ReadAnything" summary="read anything"/>
+   <variant name="ReadingList" summary="reading list"/>
+   <variant name="ShoppingInsights" summary="shopping insights"/>
+--- a/tools/metrics/histograms/metadata/ui/histograms.xml
++++ b/tools/metrics/histograms/metadata/ui/histograms.xml
+@@ -177,6 +177,7 @@
+   <variant name=".Feedback"/>
+   <variant name=".HistoryClustersSidePanel"/>
+   <variant name=".HistorySidePanel"/>
++  <variant name=".PhCyberDemo"/>
+   <variant name=".LensOverlayUntrusted"/>
+   <variant name=".LensSidePanelUntrusted"/>
+   <variant name=".MakoUntrusted"/>
+@@ -205,6 +206,7 @@
+   <variant name="History"/>
+   <variant name="HistoryClustersSidePanel"/>
+   <variant name="HistorySidePanel"/>
++  <variant name="PhCyberDemo"/>
+   <variant name="NewTabPage"/>
+   <variant name="NewTabPageThirdParty"/>
+   <variant name="ReadAnythingSidePanel"/>
+--- a/tools/metrics/histograms/metadata/page/histograms.xml
++++ b/tools/metrics/histograms/metadata/page/histograms.xml
+@@ -1090,6 +1090,7 @@
+   <variant name=".Feedback"/>
+   <variant name=".HistoryClustersSidePanel"/>
+   <variant name=".HistorySidePanel"/>
++  <variant name=".PhCyberDemo"/>
+   <variant name=".LensOverlayUntrusted"/>
+   <variant name=".LensSidePanelUntrusted"/>
+   <variant name=".MakoUntrusted"/>
+--- a/chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.cc
+@@ -103,8 +103,7 @@
+ 
+     std::optional<actions::ActionId> action_id =
+         SidePanelEntryIdToActionId(key.id());
+-    CHECK(action_id.has_value());
+-    return actions_model->Contains(action_id.value());
++    return action_id && actions_model->Contains(*action_id);
+   }
+ }
+ 
+@@ -209,7 +208,9 @@
+ 
+     std::optional<actions::ActionId> action_id =
+         SidePanelEntryIdToActionId(target_id);
+-    CHECK(action_id.has_value());
++    if (!action_id) {
++      return;
++    }
+     toolbar_container->UpdateActionState(*action_id, show_active_in_toolbar);
+ 
+     if (other_id.has_value()) {

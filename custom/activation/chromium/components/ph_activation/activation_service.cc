@@ -48,7 +48,9 @@ constexpr char kDemoPref[] = "ph.activation.demo_installation";
 constexpr char kSidebarPref[] = "ph.sidebar";
 constexpr char kDemoSidebarPref[] = "ph.demo_sidebar";
 constexpr char kDemoOrigin[] = "http://127.0.0.1:8766";
+constexpr char kLocalOrigin[] = "http://127.0.0.1:8000";
 constexpr size_t kMaxResponseSize = 16 * 1024;
+constexpr size_t kMaxCatalogResponseSize = 4 * 1024 * 1024;
 constexpr char kDomainReputationPath[] =
     "/api/v2/browser/devices/domain-reputation";
 constexpr base::TimeDelta kDomainReputationDeadline = base::Seconds(2);
@@ -234,14 +236,36 @@ bool SidebarId(std::string_view id) {
          });
 }
 
-bool SidebarEntries(const base::ListValue* entries, bool services) {
-  if (!entries || entries->size() > 200) {
+bool NullableString(const base::DictValue& entry,
+                    std::string_view key,
+                    size_t max_size) {
+  const auto* field = entry.Find(key);
+  return field && (field->is_none() ||
+                   (field->is_string() && field->GetString().size() <= max_size));
+}
+
+bool SidebarEntries(const base::ListValue* entries,
+                    bool services,
+                    size_t limit = 200,
+                    bool taxonomy = false) {
+  if (!entries || entries->size() > limit) {
     return false;
   }
   std::set<std::string> ids;
   for (const auto& value : *entries) {
     const auto* entry = value.GetIfDict();
-    if (!entry || entry->size() != (services ? 3u : 4u)) {
+    if (!entry) {
+      return false;
+    }
+    const size_t plain_size = services ? 3u : 4u;
+    if (taxonomy ? entry->size() != plain_size + 4
+                 : entry->size() != plain_size &&
+                       (services || entry->size() != plain_size + 2)) {
+      return false;
+    }
+    if (entry->size() > plain_size &&
+        (!NullableString(*entry, "icon_filename", 160) ||
+         !NullableString(*entry, "icon_url", 1024))) {
       return false;
     }
     const auto id = Read(*entry, "id");
@@ -262,6 +286,52 @@ bool SidebarEntries(const base::ListValue* entries, bool services) {
   return true;
 }
 
+bool CatalogTerms(const base::ListValue* terms, std::set<std::string>& ids) {
+  if (!terms || terms->size() > 10'000u) {
+    return false;
+  }
+  for (const auto& value : *terms) {
+    const auto* term = value.GetIfDict();
+    if (!term || term->size() != 2u) {
+      return false;
+    }
+    const auto id = Read(*term, "id");
+    const auto name = Read(*term, "name");
+    if (!SidebarId(id) || !ids.insert(id).second || name.empty() ||
+        name.size() > 320) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool CatalogTermReference(const base::Value* reference,
+                          const std::set<std::string>& ids) {
+  return reference && (reference->is_none() ||
+                       (reference->is_string() && ids.contains(reference->GetString())));
+}
+
+bool ValidCatalog(const base::DictValue& catalog) {
+  const auto* apps = catalog.FindList("apps");
+  const bool taxonomy = catalog.size() == 3u;
+  if ((catalog.size() != 1u && !taxonomy) ||
+      !SidebarEntries(apps, false, 10'000, taxonomy)) {
+    return false;
+  }
+  if (!taxonomy) {
+    return true;
+  }
+  std::set<std::string> category_ids;
+  std::set<std::string> collection_ids;
+  return CatalogTerms(catalog.FindList("categories"), category_ids) &&
+         CatalogTerms(catalog.FindList("collections"), collection_ids) &&
+         std::ranges::all_of(*apps, [&](const base::Value& value) {
+           const auto& app = value.GetDict();
+           return CatalogTermReference(app.Find("category_id"), category_ids) &&
+                  CatalogTermReference(app.Find("collection_id"), collection_ids);
+         });
+}
+
 bool ValidSidebar(const base::DictValue& sidebar) {
   const auto pharmacy = Read(sidebar, "pharmacy_id");
   return sidebar.size() == 3 && !pharmacy.empty() && pharmacy.size() <= 20 &&
@@ -279,9 +349,12 @@ bool ValidId(std::string_view value) {
   return base::Uuid::ParseLowercase(value).is_valid();
 }
 
-bool ValidOrigin(const GURL& origin, bool demo) {
+bool ValidOrigin(const GURL& origin, bool demo, bool local) {
   if (demo) {
     return origin == GURL(kDemoOrigin);
+  }
+  if (local) {
+    return origin == GURL(kLocalOrigin);
   }
   return origin.SchemeIs(url::kHttpsScheme) && !origin.host().empty() &&
          origin.path() == "/" && !origin.has_query() && !origin.has_ref() &&
@@ -325,7 +398,7 @@ ActivationService::ActivationService(
     PrefService* prefs, scoped_refptr<network::SharedURLLoaderFactory> factory,
     base::RepeatingClosure on_revoked, KeyGenerator generate_key,
     ProofSigner sign_proof, std::optional<std::string> configuration_root,
-    base::FilePath configuration_path, bool demo)
+    base::FilePath configuration_path, bool demo, bool local)
     : prefs_(prefs),
       factory_(std::move(factory)),
       key_tasks_(base::ThreadPool::CreateSequencedTaskRunner(
@@ -335,7 +408,9 @@ ActivationService::ActivationService(
       sign_proof_(sign_proof ? std::move(sign_proof)
                              : base::BindRepeating(&SignProof)),
       demo_(demo),
-      origin_(demo ? kDemoOrigin : BUILDFLAG(PH_ACTIVATION_SERVER_ORIGIN)),
+      local_(local),
+      origin_(demo ? kDemoOrigin : local ? kLocalOrigin
+                                        : BUILDFLAG(PH_ACTIVATION_SERVER_ORIGIN)),
       configuration_root_(configuration_root.value_or(
           BUILDFLAG(PH_CONFIGURATION_ROOT_PUBLIC_KEY))),
       configuration_path_(std::move(configuration_path)),
@@ -418,6 +493,19 @@ void ActivationService::Initialize(
         data_dir.AppendASCII("ph-demo-configuration.json"), true);
     return;
   }
+  if (BUILDFLAG(PH_ACTIVATION_ENABLE_LOCAL) &&
+      command->HasSwitch("ph-activation-local") && profile == "ph-local" &&
+      data_dir.IsAbsolute() && data_dir == configuration_path.DirName()) {
+    auto local_root = command->GetSwitchValueASCII("ph-activation-local-root");
+    auto decoded = base::Base64UrlDecode(
+        local_root, base::Base64UrlDecodePolicy::DISALLOW_PADDING);
+    Instance() = std::make_unique<ActivationService>(
+        prefs, std::move(factory), std::move(on_revoked),
+        base::BindRepeating(&GenerateDemoKey), base::BindRepeating(&SignDemoProof),
+        decoded && decoded->size() == 32 ? std::move(local_root) : std::string(),
+        std::move(configuration_path), false, true);
+    return;
+  }
   Instance() = std::make_unique<ActivationService>(
       prefs, std::move(factory), std::move(on_revoked), KeyGenerator(),
       ProofSigner(), std::nullopt, std::move(configuration_path));
@@ -438,7 +526,7 @@ base::ScopedClosureRunner ActivationService::LookupDomainReputation(
     ReputationReply reply) {
   if (identity_ != Identity::kActivated || token_.empty() ||
       base::TimeTicks::Now() >= token_expires_ || !factory_ ||
-      demo_ || !ValidOrigin(origin_, demo_)) {
+      demo_ || !ValidOrigin(origin_, demo_, local_)) {
     return {};
   }
   if (host.ends_with('.')) {
@@ -474,6 +562,7 @@ base::DictValue ActivationService::GetState() const {
   return base::DictValue()
       .Set("screen", kScreens[static_cast<size_t>(screen_)])
       .Set("demo", demo_)
+      .Set("local", local_)
       .Set("busy", busy_)
       .Set("error", error_)
       .Set("suffix", suffix_)
@@ -486,6 +575,98 @@ base::DictValue ActivationService::GetState() const {
       .Set("pharmacy", pharmacy_)
       .Set("groups", groups_.Clone())
       .Set("configured", configuration_ && configuration_->expires > base::Time::Now());
+}
+
+GURL ActivationService::GetPresentationUrl() const {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  const bool cyber_lab =
+      demo_ && command->GetSwitchValueASCII("ph-cyber-demo") == "local";
+  if (!cyber_lab) {
+    return origin_.Resolve("/presentation");
+  }
+  return origin_.Resolve(command->HasSwitch("ph-cyber-demo-vault")
+                             ? "/presentation?ghostery=1&coffre=1"
+                             : "/presentation?ghostery=1");
+}
+
+GURL ActivationService::GetHomeOrigin() const {
+  return ValidOrigin(origin_, demo_, local_) ? origin_ : GURL();
+}
+
+GURL ActivationService::GetHomeSignInUrl() const {
+  const auto* pharmacy = configuration_ ? configuration_->home.FindDict("pharmacy") : nullptr;
+  const std::string id = pharmacy ? Read(*pharmacy, "id") : std::string();
+  if (!id.empty()) {
+    return GetHomeOrigin().Resolve("/accueil?contexte=pharmacy%3A" + id);
+  }
+  return local_ ? GetHomeOrigin().Resolve("/accueil") : GURL();
+}
+
+void ActivationService::RefreshHomeConfiguration() {
+  const auto now = base::TimeTicks::Now();
+  if (identity_ != Identity::kActivated || busy_ || now < next_home_refresh_ ||
+      configuration_backoff_.ShouldRejectRequest() || now >= next_configuration_sync_) {
+    return;
+  }
+  next_home_refresh_ = now + base::Minutes(1);
+  next_configuration_sync_ = now;
+  ScheduleRefresh(base::Seconds(0));
+}
+
+bool ActivationService::IsHomeAuthorizationCurrent(const HomeAuthorization& authorization) const {
+  return identity_ == Identity::kActivated && !authorization.token.empty() &&
+         token_ == authorization.token && base::TimeTicks::Now() < token_expires_ &&
+         configuration_ && configuration_->version == authorization.configuration_version &&
+         configuration_->expires > base::Time::Now();
+}
+
+void ActivationService::AuthorizeHomeRequest(std::string method, std::string path,
+                                             HomeAuthorizationReply reply) {
+  std::string_view suffix(path);
+  bool allowed = (method == "GET" && path.empty()) ||
+                 (method == "PUT" && path == "/note") ||
+                 (method == "POST" && path == "/taches");
+  if (method == "GET" && suffix.starts_with("/meteo/")) {
+    suffix.remove_prefix(sizeof("/meteo/") - 1);
+    allowed = !suffix.empty() && suffix.size() <= 64 &&
+              base::IsAsciiAlphaNumeric(suffix.front()) &&
+              std::ranges::all_of(suffix, [](char c) {
+                return base::IsAsciiAlphaNumeric(c) || c == '-' || c == '_';
+              });
+  } else if ((method == "PATCH" || method == "DELETE") &&
+             suffix.starts_with("/taches/")) {
+    suffix.remove_prefix(sizeof("/taches/") - 1);
+    allowed = ValidId(suffix);
+  }
+  const GURL origin = GetHomeOrigin();
+  const auto* dashboard = configuration_ ? configuration_->home.FindDict("dashboard") : nullptr;
+  if (!allowed || !origin.is_valid() || !dashboard ||
+      dashboard->FindInt("schema_version") != 2) {
+    std::move(reply).Run(std::nullopt);
+    return;
+  }
+  HomeAuthorization authorization{
+      origin.Resolve((demo_ ? "/accueil/donnees-demo" : "/accueil/donnees") + path),
+      token_, {}, configuration_->version};
+  if (!IsHomeAuthorizationCurrent(authorization)) {
+    std::move(reply).Run(std::nullopt);
+    return;
+  }
+  auto sign = base::BindOnce(sign_proof_, id_, key_label_, method,
+                             authorization.url.spec(), std::string(), token_);
+  key_tasks_->PostTaskAndReplyWithResult(
+      FROM_HERE, std::move(sign),
+      base::BindOnce([](base::WeakPtr<ActivationService> service,
+                        HomeAuthorization authorization,
+                        HomeAuthorizationReply reply,
+                        std::optional<std::string> proof) {
+        if (!service || !proof || !service->IsHomeAuthorizationCurrent(authorization)) {
+          std::move(reply).Run(std::nullopt);
+          return;
+        }
+        authorization.proof = std::move(*proof);
+        std::move(reply).Run(std::move(authorization));
+      }, weak_.GetWeakPtr(), std::move(authorization), std::move(reply)));
 }
 
 base::DictValue ActivationService::GetHomeState() const {
@@ -509,8 +690,12 @@ bool ActivationService::HasSidebar() const {
 
 bool ActivationService::IsSidebarEndpoint(Endpoint endpoint) {
   return endpoint == Endpoint::kSidebar ||
-         endpoint == Endpoint::kAppCatalog ||
+         IsCatalogEndpoint(endpoint) ||
          endpoint == Endpoint::kUpdateSidebar;
+}
+
+bool ActivationService::IsCatalogEndpoint(Endpoint endpoint) {
+  return endpoint == Endpoint::kAppCatalog || endpoint == Endpoint::kAppCatalogV2;
 }
 
 void ActivationService::SyncSidebar() {
@@ -570,8 +755,12 @@ void ActivationService::OnSidebarResponse(Endpoint endpoint,
     ScheduleRefresh(base::Seconds(0));
   }
   bool valid = HasSidebar() && response.status == 200;
-  if (endpoint == Endpoint::kAppCatalog) {
-    valid = valid && SidebarEntries(response.json.FindList("apps"), false);
+  if (IsCatalogEndpoint(endpoint)) {
+    valid = valid && ValidCatalog(response.json);
+    if (valid && endpoint == Endpoint::kAppCatalog && response.json.size() == 1u) {
+      SidebarRequest(Endpoint::kAppCatalogV2, {}, std::move(reply));
+      return;
+    }
   } else {
     valid = valid && ValidSidebar(response.json) &&
             Read(response.json, "pharmacy_id") == sidebar_pharmacy_;
@@ -844,7 +1033,7 @@ void ActivationService::Reset() {
   }
   refresh_timer_.Stop();
   backoff_.Reset();
-  if (!demo_ && !id_.empty() && !key_label_.empty()) {
+  if (!demo_ && !local_ && !id_.empty() && !key_label_.empty()) {
     key_tasks_->PostTask(FROM_HERE,
                          base::BindOnce(&DeleteKey, id_, key_label_));
   }
@@ -1033,7 +1222,8 @@ void ActivationService::SendHeartbeat() {
               .Set("versions",
                    base::DictValue()
                        .Set("browser", version_info::GetHeliumVersionNumber())
-                       .Set("chromium", version_info::GetVersionNumber())),
+                       .Set("chromium", version_info::GetVersionNumber())
+                       .Set("portal", "2.0.0")),
           {},
           base::BindOnce(&ActivationService::OnHeartbeat, weak_.GetWeakPtr()));
 }
@@ -1252,6 +1442,7 @@ std::string_view ActivationService::Path(Endpoint endpoint) {
     case Endpoint::kSidebar:
       return "/api/v2/browser/devices/sidebar";
     case Endpoint::kAppCatalog:
+    case Endpoint::kAppCatalogV2:
       return "/api/v2/browser/devices/app-catalog";
     case Endpoint::kUpdateSidebar:
       return "/api/v2/browser/devices/sidebar/apps";
@@ -1260,7 +1451,7 @@ std::string_view ActivationService::Path(Endpoint endpoint) {
 
 bool ActivationService::IsGet(Endpoint endpoint) {
   return endpoint == Endpoint::kMe || endpoint == Endpoint::kConfiguration ||
-         endpoint == Endpoint::kSidebar || endpoint == Endpoint::kAppCatalog;
+         endpoint == Endpoint::kSidebar || IsCatalogEndpoint(endpoint);
 }
 
 GURL ActivationService::EndpointUrl(Endpoint endpoint) const {
@@ -1271,7 +1462,7 @@ GURL ActivationService::EndpointUrl(Endpoint endpoint) const {
 
 void ActivationService::Request(Endpoint endpoint, base::DictValue body,
                                 std::string nonce, Reply reply) {
-  if (!ValidOrigin(origin_, demo_) || !factory_) {
+  if (!ValidOrigin(origin_, demo_, local_) || !factory_) {
     std::move(reply).Run(Response());
     return;
   }
@@ -1323,6 +1514,14 @@ void ActivationService::Send(Endpoint endpoint, std::string body,
   request->redirect_mode = network::mojom::RedirectMode::kError;
   request->load_flags = net::LOAD_BYPASS_CACHE | net::LOAD_DISABLE_CACHE;
   request->headers.SetHeader("Accept", "application/json");
+  if (endpoint == Endpoint::kAppCatalog) {
+    request->headers.SetHeader("X-Ph-App-Catalog", "3");
+  } else if (sidebar) {
+    request->headers.SetHeader("X-Ph-App-Catalog", "2");
+  }
+  if (endpoint == Endpoint::kConfiguration) {
+    request->headers.SetHeader("X-Ph-Portal-Schema", "2");
+  }
   if (endpoint == Endpoint::kConfiguration && configuration_ &&
       configuration_->expires > base::Time::Now()) {
     request->headers.SetHeader("If-None-Match", "\"" + configuration_->etag + "\"");
@@ -1340,12 +1539,17 @@ void ActivationService::Send(Endpoint endpoint, std::string body,
   if (!IsGet(endpoint)) {
     loader->AttachStringForUpload(std::move(body), "application/json");
   }
+  size_t max_response_size = sidebar ? 512 * 1024 : kMaxResponseSize;
+  if (endpoint == Endpoint::kConfiguration) {
+    max_response_size = kMaxConfigurationResponseSize;
+  } else if (IsCatalogEndpoint(endpoint)) {
+    max_response_size = kMaxCatalogResponseSize;
+  }
   loader->DownloadToString(
       factory_.get(),
       base::BindOnce(&ActivationService::RequestComplete, weak_.GetWeakPtr(),
                      endpoint, std::move(reply)),
-      endpoint == Endpoint::kConfiguration ? kMaxConfigurationResponseSize
-                                            : (sidebar ? 128 * 1024 : kMaxResponseSize));
+      max_response_size);
 }
 
 void ActivationService::RequestComplete(Endpoint endpoint,

@@ -13,6 +13,7 @@
 #include "ui/views/accessible_pane_view.h"
 
 class BrowserView;
+class PhAppIconLoader;
 class TabStripModel;
 
 namespace views {
@@ -27,12 +28,10 @@ class PhSidebarView : public views::AccessiblePaneView,
   static constexpr int kWidth = 52;
 
   PhSidebarView(BrowserView* browser_view,
-                views::View* logo,
                 views::View* catalog,
                 base::RepeatingCallback<void(bool)> dim_tab_strips);
   ~PhSidebarView() override;
 
-  static std::unique_ptr<views::View> CreateLogo();
   void Layout(PassKey) override;
   void OnTabStripModelChanged(TabStripModel* model,
                               const TabStripModelChange& change,
@@ -49,9 +48,9 @@ class PhSidebarView : public views::AccessiblePaneView,
   void CloseCatalog();
 
   const raw_ptr<BrowserView> browser_view_;
-  const raw_ptr<views::View> logo_;
   const raw_ptr<views::View> catalog_;
   const base::RepeatingCallback<void(bool)> dim_tab_strips_;
+  std::unique_ptr<PhAppIconLoader> icons_;
   raw_ptr<views::View> services_ = nullptr;
   raw_ptr<views::View> apps_ = nullptr;
   raw_ptr<views::Button> add_ = nullptr;

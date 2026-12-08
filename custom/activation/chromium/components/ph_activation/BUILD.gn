@@ -6,6 +6,7 @@ import("//tools/grit/grit_rule.gni")
 declare_args() {
   ph_activation_server_origin = "https://ph.fr"
   ph_activation_keychain_access_group = ""
+  ph_activation_enable_local = false
   ph_configuration_root_public_key = ""
 }
 
@@ -14,6 +15,7 @@ buildflag_header("buildflags") {
   flags = [
     "PH_ACTIVATION_SERVER_ORIGIN=\"$ph_activation_server_origin\"",
     "PH_ACTIVATION_KEYCHAIN_ACCESS_GROUP=\"$ph_activation_keychain_access_group\"",
+    "PH_ACTIVATION_ENABLE_LOCAL=$ph_activation_enable_local",
     "PH_CONFIGURATION_ROOT_PUBLIC_KEY=\"$ph_configuration_root_public_key\"",
   ]
 }

@@ -121,7 +121,7 @@ class ActivationServiceTest : public testing::Test {
 
   bool Respond(std::string_view expected_path, net::HttpStatusCode status,
                std::string_view json, std::string_view nonce = {},
-               std::string_view etag = {}) {
+               std::string_view etag = {}, std::string_view catalog_version = {}) {
     environment_.RunUntilIdle();
     auto* pending = loader_.GetPendingRequest(0);
     if (!pending) {
@@ -147,6 +147,9 @@ class ActivationServiceTest : public testing::Test {
     }
     if (!etag.empty()) {
       EXPECT_EQ(pending->request.headers.GetHeader("If-None-Match"), etag);
+    }
+    if (!catalog_version.empty()) {
+      EXPECT_EQ(pending->request.headers.GetHeader("X-Ph-App-Catalog"), catalog_version);
     }
     auto head = network::CreateURLResponseHead(status);
     if (!nonce.empty()) {
@@ -199,16 +202,33 @@ TEST_F(ActivationServiceTest, UsesPharmacySidebarCacheAndQueuesCatalog) {
     service.FetchAppCatalog(catalog.GetCallback());
     ASSERT_TRUE(Respond(
         kSidebar, net::HTTP_OK,
-        R"({"pharmacy_id":"1","services":[{"id":"home","name":"Accueil","url":"ph://ph-home/"}],"apps":[]})"));
+        R"({"pharmacy_id":"1","services":[{"id":"home","name":"Accueil","url":"ph://ph-home/"}],"apps":[]})", {}, {}, "2"));
     ASSERT_TRUE(Respond(
         kCatalog, net::HTTP_OK,
-        R"({"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite"}]})"));
-    EXPECT_TRUE(catalog.Get().has_value());
+        R"({"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite","category_id":"productivity","collection_id":"office","icon_filename":null,"icon_url":null}],"categories":[{"id":"productivity","name":"Productivite"}],"collections":[{"id":"office","name":"Office"}]})", {}, {}, "3"));
+    ASSERT_TRUE(catalog.Get());
+    EXPECT_EQ(catalog.Get()->FindList("collections")->size(), 1u);
+
+    catalog.Clear();
+    service.FetchAppCatalog(catalog.GetCallback());
+    ASSERT_TRUE(Respond(kCatalog, net::HTTP_OK, R"({"apps":[]})", {}, {}, "3"));
+    ASSERT_TRUE(Respond(
+        kCatalog, net::HTTP_OK,
+        R"({"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite","icon_filename":null,"icon_url":null}]})", {}, {}, "2"));
+    ASSERT_TRUE(catalog.Get());
+    EXPECT_EQ(catalog.Get()->FindList("apps")->size(), 1u);
+
+    catalog.Clear();
+    service.FetchAppCatalog(catalog.GetCallback());
+    ASSERT_TRUE(Respond(kCatalog, net::HTTP_OK,
+        R"({"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite","category_id":null,"collection_id":"missing","icon_filename":null,"icon_url":null}],"categories":[],"collections":[]})", {}, {}, "3"));
+    EXPECT_FALSE(catalog.Get());
+
     base::test::TestFuture<std::optional<base::DictValue>> added;
     service.UpdateSidebarApp("agenda", true, added.GetCallback());
     ASSERT_TRUE(Respond(
         "/api/v2/browser/devices/sidebar/apps", net::HTTP_OK,
-        R"({"pharmacy_id":"1","services":[],"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite"}]})"));
+        R"({"pharmacy_id":"1","services":[],"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite"}]})", {}, {}, "2"));
     EXPECT_TRUE(added.Get().has_value());
     EXPECT_EQ(service.sidebar().FindList("apps")->size(), 1u);
   }
@@ -216,6 +236,26 @@ TEST_F(ActivationServiceTest, UsesPharmacySidebarCacheAndQueuesCatalog) {
   EXPECT_TRUE(offline.HasSidebar());
   ASSERT_TRUE(offline.sidebar().FindList("apps"));
   EXPECT_EQ(offline.sidebar().FindList("apps")->size(), 1u);
+}
+
+TEST_F(ActivationServiceTest, LocalDevelopmentUsesTheNormalDeviceApi) {
+  ActivatedIdentity();
+  ActivationService service(
+      &prefs_, loader_.GetSafeWeakWrapper(), {}, {},
+      base::BindRepeating([](std::string, std::string, std::string,
+                             std::string, std::string, std::string)
+                              -> std::optional<std::string> {
+        return "test-dpop-proof";
+      }),
+      std::string(), {}, /*demo=*/false, /*local=*/true);
+  environment_.RunUntilIdle();
+  EXPECT_EQ(service.GetState().FindBool("demo"), false);
+  EXPECT_EQ(service.GetState().FindBool("local"), true);
+  EXPECT_EQ(service.GetHomeSignInUrl(), GURL("http://127.0.0.1:8000/accueil"));
+  const auto* pending = loader_.GetPendingRequest(0);
+  ASSERT_TRUE(pending);
+  EXPECT_EQ(pending->request.url,
+            GURL("http://127.0.0.1:8000/api/v2/browser/devices/challenge"));
 }
 
 TEST_F(ActivationServiceTest,

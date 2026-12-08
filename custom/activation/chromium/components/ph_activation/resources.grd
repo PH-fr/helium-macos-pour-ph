@@ -18,6 +18,7 @@
       <include name="IDR_PH_HOME_HTML" file="resources/home.html" type="BINDATA" />
       <include name="IDR_PH_HOME_JS" file="resources/home.js" type="BINDATA" />
       <include name="IDR_PH_HOME_CSS" file="resources/home.css" type="BINDATA" />
+      <include name="IDR_PH_CYBER_DEMO_HTML" file="resources/cyber-demo.html" type="BINDATA" />
     </includes>
   </release>
 </grit>

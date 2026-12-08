@@ -177,24 +177,26 @@
    }
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-@@ -7,6 +7,10 @@
+@@ -7,6 +7,11 @@
  #include "build/android_buildflags.h"
  #include "build/branding_buildflags.h"
  #include "build/build_config.h"
 +
 +#if BUILDFLAG(IS_MAC)
 +#include "chrome/browser/ui/webui/ph_activation/activation_ui.h"
++#include "chrome/browser/ui/webui/ph_activation/cyber_demo_ui.h"
 +#endif
  #include "chrome/browser/browser_actuator/internals/browser_actuator_internals_ui.h"
  #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
  #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_ui.h"
-@@ -497,6 +501,10 @@
+@@ -497,6 +502,11 @@
    map.AddWebUIConfig(std::make_unique<DefaultBrowserModalUIConfig>());
    map.AddWebUIConfig(std::make_unique<ManagedUserProfileNoticeUIConfig>());
    map.AddWebUIConfig(std::make_unique<HeliumOnboardingPageConfig>());
 +#if BUILDFLAG(IS_MAC)
 +  map.AddWebUIConfig(std::make_unique<ph_activation::ActivationUIConfig>());
 +  map.AddWebUIConfig(std::make_unique<ph_activation::HomeUIConfig>());
++  map.AddWebUIConfig(std::make_unique<ph_activation::CyberDemoUIConfig>());
 +#endif
    map.AddWebUIConfig(std::make_unique<ProfileCustomizationUIConfig>());
    map.AddWebUIConfig(std::make_unique<ProfilePickerUIConfig>());

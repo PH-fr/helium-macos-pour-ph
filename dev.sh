@@ -131,6 +131,7 @@ ___helium_prepare_dev_app() (
     local seal=Contents/_CodeSignature/CodeResources
     local lock="$_out_dir/.ph.lock"
     local name_file="$_root_dir/custom/product_name.txt"
+    local icon_dir="$_root_dir/custom/assets"
     local product_dir=ph
     local display_name
     display_name=$(<"$name_file") || return
@@ -145,7 +146,10 @@ ___helium_prepare_dev_app() (
         local changed
         # Incremental builds can replace nested frameworks or locale packs only.
         changed=$(/usr/bin/find "$source_app" -newer "$dev_app/$seal" -print -quit) || return
-        if [[ -z "$changed" ]] && { [[ -z "$lab_extension" ]] || {
+        if [[ -z "$changed" ]] &&
+            cmp -s "$icon_dir/app.icns" "$dev_app/Contents/Resources/app.icns" &&
+            cmp -s "$icon_dir/Assets.car" "$dev_app/Contents/Resources/Assets.car" &&
+            { [[ -z "$lab_extension" ]] || {
               cmp -s "$lab_extension" "$dev_app/Contents/Resources/ph-ghostery.crx" &&
               [[ "$extension_version" = "$(<"$dev_app/Contents/Resources/ph-ghostery.version")" ]];
             }; } &&
@@ -160,6 +164,7 @@ ___helium_prepare_dev_app() (
     staged_app="$staging/ph.app"
 
     /bin/cp -cR "$source_app" "$staged_app" || return
+    /bin/cp "$icon_dir/app.icns" "$icon_dir/Assets.car" "$staged_app/Contents/Resources/" || return
     if [[ -n "$lab_extension" ]]; then
         /bin/cp "$lab_extension" "$staged_app/Contents/Resources/ph-ghostery.crx" &&
             print -rn -- "$extension_version" > "$staged_app/Contents/Resources/ph-ghostery.version" || return
@@ -183,23 +188,25 @@ ___helium_prepare_dev_app() (
 )
 
 ___helium_run() {
-    local app="$_out_dir/ph.app"
-    local profile="$HOME/Library/Application Support/net.imput.helium.dev"
-    # .git is a file in linked worktrees, and a directory in the main checkout
-    if [ -f "$_root_dir/.git" ]; then
-        profile="$profile.wt/${_root_dir#*.wt/}"
-    fi
-
-    if [[ ! -f "$app/Contents/Resources/ph-ghostery.version" ]]; then
+    local workspace="$_root_dir/build/local-run"
+    local app="$workspace/ph.app"
+    local ph_source="${PH_DASHBOARD_SOURCE_DIR:-$_root_dir/../ph.fr}"
+    local ghostery="$_out_dir/ph.app/Contents/Resources"
+    if [[ ! -f "$ghostery/ph-ghostery.version" ]]; then
         echo "Run 'he build' to assemble pH with Ghostery." >&2
         return 1
     fi
-    "$app/Contents/MacOS/Helium" \
-    --user-data-dir="$profile" \
-    --enable-ui-devtools \
-    --use-mock-keychain \
-    --disable-features=DialMediaRouteProvider \
-    "$@"
+    mkdir -p -m 700 "$workspace" || return
+    : >> "$workspace/run.lock" || return
+    local local_lock
+    zmodload zsh/system && zsystem flock -t 0 -f local_lock "$workspace/run.lock" || {
+        echo 'Le navigateur local est déjà ouvert.' >&2
+        return 1
+    }
+    ___helium_prepare_dev_app "$_out_dir/Helium.app" "$app" \
+        "$ghostery/ph-ghostery.crx" "$(<"$ghostery/ph-ghostery.version")" || return
+    node "$_root_dir/devutils/activate_ph_local.mjs" \
+        "$app/Contents/MacOS/Helium" "$ph_source" "$workspace" "$@"
 }
 
 ___helium_activation_test() {
@@ -219,6 +226,36 @@ ___helium_activation_test() {
     }
     node "$_root_dir/devutils/activate_ph_demo.mjs" \
         "$_out_dir/ph.app/Contents/MacOS/Helium" "$ph_source" "$workspace" "$pharmacy"
+}
+
+___helium_cyber_demo() {
+    local mode=local workspace="$_root_dir/build/cyber-demo"
+    local ph_source="${PH_DASHBOARD_SOURCE_DIR:-$_root_dir/../ph.fr}"
+    local binary="$_out_dir/ph.app/Contents/MacOS/Helium"
+    local vault=false
+    if [[ $# -eq 1 && "$1" == --live ]]; then
+        mode=live
+        workspace+="-live"
+    elif [[ $# -eq 1 && "$1" == --vault ]]; then
+        vault=true
+    elif [[ $# -ne 0 ]]; then
+        echo 'Usage : he cyber-demo [--live|--vault]' >&2
+        return 2
+    fi
+    mkdir -p "$workspace" || return
+    : >> "$workspace/run.lock" || return
+    local demo_lock
+    zmodload zsh/system && zsystem flock -t 0 -f demo_lock "$workspace/run.lock" || {
+        echo 'Cette démo est déjà ouverte.' >&2
+        return 1
+    }
+    local -a launcher=(node "$_root_dir/devutils/activate_ph_demo.mjs" "$binary" "$ph_source" "$workspace" a "$mode")
+    if [[ "$vault" == true ]]; then
+        local lab="$ph_source/tests/Integration/vaultwarden"
+        python3 "$lab/browser-demo-profile.py" --cyber-demo "$binary" "$lab/.lab" "$workspace/demo-a-team" "${launcher[@]}"
+    else
+        "${launcher[@]}"
+    fi
 }
 
 ___helium_build_ghostery() (
@@ -436,8 +473,9 @@ ___helium_menu() {
         lint) ___helium_lint;;
 
         build) shift; ___helium_build "$@";;
-        run) shift; ___helium_run "$@";;
+        run|run-demo) shift; ___helium_run "$@";;
         activation-test) shift; ___helium_activation_test "$@";;
+        cyber-demo) shift; ___helium_cyber_demo "$@";;
         reset) ___helium_reset;;
         wt) shift; ___helium_wt "$@";;
         *)
@@ -474,7 +512,9 @@ ___helium_menu() {
 
             echo "\n" >&2
             echo "\tbuild - builds and signs pH with Ghostery" >&2
-            echo "\trun [args] - runs the pH development build with its development profile" >&2
+            echo "\trun [args] - opens the enrolled pH home on the local PostgreSQL API" >&2
+            echo "\trun-demo [args] - opens the same enrolled pH home and profile" >&2
+            echo "\tcyber-demo [--live|--vault] - opens the cybersecurity demo in a dedicated local profile" >&2
             echo "\tactivation-test [a|b] - opens an activated demo pharmacy in a dedicated local profile" >&2
             echo "\treset - nukes everything" >&2
 

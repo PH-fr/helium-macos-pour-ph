@@ -53,7 +53,8 @@ class ActivationService {
                     ProofSigner sign_proof = {},
                     std::optional<std::string> configuration_root = {},
                     base::FilePath configuration_path = {},
-                    bool demo = false);
+                    bool demo = false,
+                    bool local = false);
   ~ActivationService();
 
   static void RegisterPrefs(PrefRegistrySimple* registry);
@@ -67,6 +68,21 @@ class ActivationService {
   bool ShouldShowOnStartup() const;
   base::DictValue GetState() const;
   base::DictValue GetHomeState() const;
+  GURL GetPresentationUrl() const;
+  GURL GetHomeOrigin() const;
+  GURL GetHomeSignInUrl() const;
+  void RefreshHomeConfiguration();
+  struct HomeAuthorization {
+    GURL url;
+    std::string token;
+    std::string proof;
+    int configuration_version;
+  };
+  using HomeAuthorizationReply =
+      base::OnceCallback<void(std::optional<HomeAuthorization>)>;
+  void AuthorizeHomeRequest(std::string method, std::string path,
+                            HomeAuthorizationReply reply);
+  bool IsHomeAuthorizationCurrent(const HomeAuthorization& authorization) const;
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
   void Begin(std::string code);
@@ -117,6 +133,7 @@ class ActivationService {
     kAcknowledgeConfiguration,
     kSidebar,
     kAppCatalog,
+    kAppCatalogV2,
     kUpdateSidebar
   };
   struct Response {
@@ -165,6 +182,7 @@ class ActivationService {
   GURL EndpointUrl(Endpoint endpoint) const;
   static bool IsGet(Endpoint endpoint);
   static bool IsSidebarEndpoint(Endpoint endpoint);
+  static bool IsCatalogEndpoint(Endpoint endpoint);
   void Request(Endpoint endpoint, base::DictValue body, std::string nonce,
                Reply reply);
   void Send(Endpoint endpoint, std::string body, std::string token, Reply reply,
@@ -180,6 +198,7 @@ class ActivationService {
   const KeyGenerator generate_key_;
   const ProofSigner sign_proof_;
   const bool demo_;
+  const bool local_;
   const GURL origin_;
   const std::string configuration_root_;
   const base::FilePath configuration_path_;
@@ -210,6 +229,7 @@ class ActivationService {
   base::OneShotTimer refresh_timer_;
   base::OneShotTimer configuration_expiry_;
   base::TimeTicks next_configuration_sync_;
+  base::TimeTicks next_home_refresh_;
   std::unique_ptr<Configuration> configuration_;
   bool configuration_cache_loaded_ = true;
   int acknowledged_configuration_ = 0;

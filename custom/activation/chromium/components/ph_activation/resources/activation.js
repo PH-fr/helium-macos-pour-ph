@@ -34,6 +34,7 @@ function renderCountdown() {
 
 function render(state) {
   if (!screens.includes(state.screen)) return;
+  document.documentElement.dataset.localActivation = String(state.local === true);
   const changed = current !== state.screen;
   current = state.screen;
   busy = Boolean(state.busy);

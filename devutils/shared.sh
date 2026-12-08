@@ -56,6 +56,7 @@ helium_custom() {
     apply_custom_patch "$custom_dir/storage.patch" &&
     apply_custom_patch "$custom_dir/downloads.patch" &&
     apply_custom_patch "$custom_dir/sidebar.patch" &&
+    apply_custom_patch "$custom_dir/cyber-demo.patch" &&
   python3 "$_root_dir/devutils/apply_custom_strings.py" "$custom_dir" "$_src_dir" &&
     python3 "$_main_repo/utils/replace_resources.py" "$custom_dir/resources.txt" "$custom_dir" "$_src_dir"
 }
@@ -115,6 +116,9 @@ write_gn_args() {
   mkdir -p "$_out_dir"
   cat "$_main_repo/flags.gn" "$_root_dir/flags.macos.gn" > "$args"
   printf 'target_cpu = "%s"\n' "$target_cpu" >> "$args"
+  if [ "$mode" = dev ]; then
+    echo 'ph_activation_enable_local = true' >> "$args"
+  fi
 
   local activation_origin_pattern='^https://[a-z0-9.-]+(:[0-9]{1,5})?/?$'
   local activation_group_pattern='^[A-Za-z0-9._-]+$'

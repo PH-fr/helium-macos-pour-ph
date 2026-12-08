@@ -100,7 +100,7 @@ try {
   assert.equal(await evaluate(privateSession, `!!document.querySelector('#ph-home')`), false)
   await send('Target.disposeBrowserContext', privateContext)
 
-  await evaluate(homeSession, `document.querySelector('.home-toolbar > a').click()`)
+  await evaluate(homeSession, `document.querySelector('[data-ordinary-tab]').click()`)
   await until(async () => (await send('Target.getTargets')).targetInfos.find(
     target => target.targetId === home.targetId && target.url === 'chrome://newtab/',
   ), 'Le lien de navigation ordinaire n’a pas ouvert le nouvel onglet.')

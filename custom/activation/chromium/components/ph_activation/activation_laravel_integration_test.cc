@@ -104,7 +104,9 @@ class NativeLaravelIntegration : public testing::Test {
             .Set("body", network::GetUploadData(request))
             .Set("dpop", request.headers.GetHeader("DPoP").value_or(""))
             .Set("authorization", request.headers.GetHeader("Authorization").value_or(""))
-            .Set("etag", request.headers.GetHeader("If-None-Match").value_or("")));
+            .Set("etag", request.headers.GetHeader("If-None-Match").value_or(""))
+            .Set("portal_schema", request.headers.GetHeader("X-Ph-Portal-Schema").value_or(""))
+            .Set("app_catalog", request.headers.GetHeader("X-Ph-App-Catalog").value_or("")));
     ASSERT_TRUE(response);
     const auto status = response->FindInt("status");
     ASSERT_EQ(status, expected_status) << endpoint;
@@ -208,6 +210,24 @@ TEST_F(NativeLaravelIntegration, EnrollmentSignedConfigurationOfflineAndRevocati
   EXPECT_EQ(*live.FindDict("pharmacy")->FindString("name"), "Pharmacie du Théâtre");
   ASSERT_TRUE(live.FindList("groups"));
   EXPECT_EQ(live.FindList("groups")->size(), 2u);
+  const auto* dashboard = live.FindDict("dashboard");
+  ASSERT_TRUE(dashboard);
+  EXPECT_EQ(dashboard->FindInt("schema_version"), 2);
+  const auto* pages = dashboard->FindList("pages");
+  ASSERT_TRUE(pages && pages->size() == 1u);
+  const auto* items = (*pages)[0].GetDict().FindList("items");
+  ASSERT_TRUE(items && items->size() == 1u);
+  const auto& clock = (*items)[0].GetDict();
+  EXPECT_EQ(*clock.FindString("type"), "clock");
+  ASSERT_TRUE(clock.FindDict("settings"));
+  EXPECT_EQ(*clock.FindDict("settings")->FindString("timezone"), "America/Toronto");
+  base::test::TestFuture<std::optional<ActivationService::HomeAuthorization>> home;
+  service_->AuthorizeHomeRequest("GET", "", home.GetCallback());
+  ASSERT_TRUE(home.Get());
+  EXPECT_EQ(home.Get()->url.path(), "/accueil/donnees");
+  base::test::TestFuture<std::optional<ActivationService::HomeAuthorization>> forbidden;
+  service_->AuthorizeHomeRequest("GET", "/meteo/../note", forbidden.GetCallback());
+  EXPECT_FALSE(forbidden.Get());
   const auto cache = directory_.GetPath().AppendASCII("ph-configuration.json");
   EXPECT_TRUE(base::PathExists(cache));
   EXPECT_FALSE(service_->GetState().contains("token"));
@@ -217,12 +237,21 @@ TEST_F(NativeLaravelIntegration, EnrollmentSignedConfigurationOfflineAndRevocati
   service_->FetchAppCatalog(catalog.GetCallback());
   ASSERT_NO_FATAL_FAILURE(Reply("devices/app-catalog", 200));
   ASSERT_TRUE(catalog.Get());
-  EXPECT_EQ(catalog.Get()->FindList("apps")->size(), 3u);
+  ASSERT_EQ(catalog.Get()->FindList("apps")->size(), 4u);
+  ASSERT_EQ(catalog.Get()->FindList("categories")->size(), 1u);
+  ASSERT_EQ(catalog.Get()->FindList("collections")->size(), 1u);
+  const auto& acrobat = catalog.Get()->FindList("apps")->front().GetDict();
+  EXPECT_EQ(*acrobat.FindString("id"), "acrobat");
+  EXPECT_EQ(*acrobat.FindString("category_id"), "productivity");
+  EXPECT_EQ(*acrobat.FindString("collection_id"), "adobe");
   base::test::TestFuture<std::optional<base::DictValue>> selected;
-  service_->UpdateSidebarApp("google-agenda", true, selected.GetCallback());
+  service_->UpdateSidebarApp("acrobat", true, selected.GetCallback());
   ASSERT_NO_FATAL_FAILURE(Reply("devices/sidebar/apps", 200));
   ASSERT_TRUE(selected.Get());
-  EXPECT_EQ(service_->sidebar().FindList("apps")->size(), 1u);
+  ASSERT_EQ(service_->sidebar().FindList("apps")->size(), 1u);
+  const auto& pinned = service_->sidebar().FindList("apps")->front().GetDict();
+  EXPECT_EQ(*pinned.FindString("icon_url"),
+            "https://seven-cdn.s3.eu-west-par.io.cloud.ovh.net/media/app/acrobat.svg");
 
   {
     base::test::TestFuture<std::optional<ActivationService::DomainReputation>>
@@ -242,7 +271,8 @@ TEST_F(NativeLaravelIntegration, EnrollmentSignedConfigurationOfflineAndRevocati
   Start(root);
   tasks_.RunUntilIdle();
   EXPECT_EQ(service_->GetHomeState(), live);
-  EXPECT_EQ(service_->sidebar().FindList("apps")->size(), 1u);
+  ASSERT_EQ(service_->sidebar().FindList("apps")->size(), 1u);
+  EXPECT_EQ(*service_->sidebar().FindList("apps")->front().GetDict().FindString("icon_filename"), "acrobat.svg");
   auto* pending = loader_.GetPendingRequest(0);
   ASSERT_TRUE(pending);
   ASSERT_TRUE(loader_.SimulateResponseForPendingRequest(

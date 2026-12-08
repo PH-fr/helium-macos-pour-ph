@@ -494,19 +494,25 @@
    public_deps = [ ":browser_view_header" ]
    deps = [
      ":app_menu_button",
-@@ -1028,6 +1034,18 @@
+@@ -1028,6 +1034,24 @@
        "//ui/native_theme",
      ]
    }
 +  if (is_mac) {
 +    deps += [
 +      "//chrome/browser/ui:ph_sidebar_tab",
++      "//chrome/common",
 +      "//components/favicon/content",
 +      "//components/ph_activation",
 +      "//components/ph_activation:resources",
++      "//net",
++      "//services/network/public/cpp",
++      "//services/network/public/mojom",
++      "//skia",
 +      "//ui/accessibility:ax_enums_mojo",
 +      "//ui/base/metadata",
 +      "//ui/menus",
++      "//url",
 +    ]
 +  }
 +
@@ -577,7 +583,7 @@
    // This should be in the order of pane traversal of the panes using F6
    // (Windows) or Ctrl+Back/Forward (Chrome OS).  If one of these is
    // invisible or has no focusable children, it will be automatically
-@@ -5935,6 +5962,42 @@
+@@ -5935,6 +5962,40 @@
    layout_views.web_app_window_title = web_app_window_title_;
    layout_views.horizontal_tab_strip_region_view =
        horizontal_tab_strip_region_view_;
@@ -610,10 +616,8 @@
 +    catalog->SetPaintToLayer();
 +    catalog->layer()->SetFillsBoundsOpaquely(false);
 +    catalog->SetVisible(false);
-+    layout_views.ph_sidebar_logo = AddChildView(PhSidebarView::CreateLogo());
 +    layout_views.ph_sidebar = AddChildView(std::make_unique<PhSidebarView>(
-+        this, layout_views.ph_sidebar_logo, catalog.get(),
-+        std::move(dim_tab_strips)));
++        this, catalog.get(), std::move(dim_tab_strips)));
 +    layout_views.ph_app_catalog = AddChildView(std::move(catalog));
 +  }
 +#endif
@@ -622,19 +626,34 @@
        vertical_tab_strip_background_blur_backdrop_;
 --- a/chrome/browser/ui/views/frame/layout/browser_view_layout.h
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_layout.h
-@@ -67,6 +67,9 @@
+@@ -67,6 +67,8 @@
    raw_ptr<views::View> top_container = nullptr;
    raw_ptr<WebAppFrameToolbarView> web_app_frame_toolbar = nullptr;
    raw_ptr<views::Label> web_app_window_title = nullptr;
 +  raw_ptr<views::View> ph_sidebar = nullptr;
-+  raw_ptr<views::View> ph_sidebar_logo = nullptr;
 +  raw_ptr<views::View> ph_app_catalog = nullptr;
    raw_ptr<TabStripRegionView> horizontal_tab_strip_region_view = nullptr;
    raw_ptr<VerticalTabStripRegionView> vertical_tab_strip_region_view = nullptr;
    raw_ptr<VerticalTabStripBackgroundBlurBackdrop>
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -816,6 +816,9 @@
+@@ -302,6 +302,7 @@
+   // These parameters should be used by the layout function and may include
+   // additional padding, etc. They are generated
+   BrowserLayoutParams revised_params;
++  int ph_sidebar_width = 0;
+   WindowState window_state;
+   TabStripType tab_strip_type;
+   HorizontalLayout horizontal_layout;
+@@ -533,6 +534,7 @@
+   HorizontalLayout layout;
+   // Start with some preliminary values.
+   layout.force_top_container_to_top =
++      layout_data_->ph_sidebar_width > 0 ||
+       layout_data_->tab_strip_type != TabStripType::kHorizontal;
+
+   layout.is_split_view = delegate().IsActiveTabSplit();
+@@ -816,6 +818,9 @@
    const int height = toolbar_size.height() + bookmark_bar_size.height() +
                       infobar_container_size.height() + contents_size.height();
  
@@ -644,41 +663,145 @@
    return gfx::Size(width, height);
  }
  
-@@ -1567,6 +1570,27 @@
-     }
+@@ -947,6 +952,9 @@
    }
  
-+  if (IsParentedToAndVisible(views().ph_sidebar, views().browser_view)) {
-+    const gfx::Rect window = browser_params.visual_client_area;
+   BrowserLayoutParams params = layout_data_->revised_params;
++  // The ph sidebar reserves space below the browser's top chrome only.
++  BrowserLayoutParams top_chrome_params =
++      layout_data_->ph_sidebar_width > 0 ? browser_params : params;
+   bool needs_exclusion = true;
+   const bool dynamic_tab_strip =
+       IsDynamicTabStrip(layout_data_->tab_strip_type);
+@@ -959,7 +967,6 @@
+   const bool infobar_visible = delegate().IsInfobarVisible();
+   const bool should_use_rounded_frame =
+       views().multi_contents_view->ShouldUseRoundedFrame();
+-  const BrowserLayoutParams top_container_parent_params = params;
+   const bool vertical_right_aligned =
+       delegate().IsVerticalTabStripRightAligned();
+
+@@ -1003,9 +1010,11 @@
+                    views().browser_view)) {
+     gfx::Rect tabstrip_bounds;
+     if (layout_data_->tab_strip_type == TabStripType::kHorizontal) {
+-      const int leading_margin = GetHorizontalTabStripLeadingMargin(params);
++      const int leading_margin =
++          GetHorizontalTabStripLeadingMargin(top_chrome_params);
+       tabstrip_bounds = GetBoundsWithExclusion(
+-          params, views().horizontal_tab_strip_region_view, leading_margin);
++          top_chrome_params, views().horizontal_tab_strip_region_view,
++          leading_margin);
+       tabstrip_bounds =
+           SlideBoundsFromTop(tabstrip_bounds, zen.top_chrome_ratio);
+       if (tabstrip_bounds.height() > 0) {
+@@ -1014,6 +1023,7 @@
+                         zen.top_chrome_ratio);
+         params.SetTop(tabstrip_bounds.bottom() -
+                       default_tabstrip_toolbar_overlap);
++        top_chrome_params.SetTop(params.visual_client_area.y());
+       }
+       needs_exclusion = false;
+     }
+@@ -1165,8 +1175,9 @@
+
+     // Calculate the params for laying out the top container.
+     const BrowserLayoutParams& parent_params =
+-        layout_data_->tab_strip_type == TabStripType::kVertical
+-            ? top_container_parent_params
++        layout_data_->ph_sidebar_width > 0 ||
++                layout_data_->tab_strip_type == TabStripType::kVertical
++            ? top_chrome_params
+             : params;
+     auto top_container_params =
+         parent_params.InLocalCoordinates(parent_params.visual_client_area);
+@@ -1178,11 +1189,14 @@
+
+     if (layout_data_->tab_strip_type == TabStripType::kVertical &&
+         !zen.floating_vertical_tab_strip) {
++      const int vertical_width = horizontal_layout.vertical_tab_strip_width +
++                                 (vertical_right_aligned
++                                      ? 0
++                                      : layout_data_->ph_sidebar_width);
+       auto& top_container_children = top_container_layout.children;
+       auto bookmarks_child = top_container_children.find(views().bookmark_bar);
+       if (bookmarks_child != top_container_children.end() &&
+           !bookmarks_child->second.bounds.IsEmpty()) {
+-        const int vertical_width = horizontal_layout.vertical_tab_strip_width;
+         gfx::Rect& bookmarks_bounds = bookmarks_child->second.bounds;
+         bookmarks_bounds.set_width(
+             std::max(0, bookmarks_bounds.width() - vertical_width));
+@@ -1194,7 +1208,6 @@
+           top_container_children.find(views().top_container_separator);
+       if (separator_child != top_container_children.end() &&
+           !separator_child->second.bounds.IsEmpty()) {
+-        const int vertical_width = horizontal_layout.vertical_tab_strip_width;
+         gfx::Rect& separator_bounds = separator_child->second.bounds;
+         separator_bounds.set_width(
+             std::max(0, separator_bounds.width() - vertical_width));
+@@ -1255,15 +1268,16 @@
+     gfx::Rect tabstrip_bounds;
+     if (show_dynamic_tab_strip) {
+       tabstrip_bounds = gfx::Rect(
+-          params.visual_client_area.x(),
++          top_chrome_params.visual_client_area.x(),
+           dynamic_tab_strip_top.value_or(params.visual_client_area.y()),
+-          params.visual_client_area.width(), tabstrip_height);
++          top_chrome_params.visual_client_area.width(), tabstrip_height);
+       tabstrip_bounds =
+           SlideBoundsFromTop(tabstrip_bounds, zen.top_chrome_ratio);
+     } else {
+       tabstrip_bounds =
+-          gfx::Rect(params.visual_client_area.x(), -tabstrip_height,
+-                    params.visual_client_area.width(), tabstrip_height);
++          gfx::Rect(top_chrome_params.visual_client_area.x(), -tabstrip_height,
++                    top_chrome_params.visual_client_area.width(),
++                    tabstrip_height);
+     }
+     layout.AddChild(views().horizontal_tab_strip_region_view, tabstrip_bounds,
+                     show_dynamic_tab_strip && tabstrip_bounds.height() > 0);
+@@ -1514,8 +1528,8 @@
+                           params.visual_client_area.width();
+       deficit > 0) {
+     // However, do not let this go past the edge of the allowed area.
+-    content_left =
+-        std::max(content_left, browser_params.visual_client_area.x());
++    content_left = std::max(
++        content_left, layout_data_->revised_params.visual_client_area.x());
+     content_right =
+         std::min(content_right, browser_params.visual_client_area.right());
+   }
+@@ -1564,6 +1578,21 @@
+       }
+     } else {
+       views().multi_contents_view->SetTargetContentBounds(std::nullopt);
++    }
++  }
++
++  if (layout_data_->ph_sidebar_width > 0) {
++    const gfx::Rect& window = browser_params.visual_client_area;
 +    const int page_top = std::clamp(contents_layout.bounds.y(), window.y(),
-+                                    window.bottom());
-+    const int caption_bottom = std::min(
-+        page_top, window.y() + gfx::ToCeiledSize(
-+            browser_params.leading_exclusion.ContentWithPadding()).height());
-+    const int width = views().ph_sidebar->GetPreferredSize().width();
++                                   window.bottom());
 +    layout.AddChild(views().ph_sidebar,
-+                    gfx::Rect(window.x(), page_top, width,
++                    gfx::Rect(window.x(), page_top,
++                              layout_data_->ph_sidebar_width,
 +                              window.bottom() - page_top));
-+    layout.AddChild(views().ph_sidebar_logo,
-+                    gfx::Rect(window.x(), caption_bottom, width,
-+                              page_top - caption_bottom));
 +    if (IsParentedToAndVisible(views().ph_app_catalog, views().browser_view)) {
 +      layout.AddChild(views().ph_app_catalog,
 +                      gfx::Rect(window.x(), page_top, window.width(),
 +                                window.bottom() - page_top));
-+    }
-+  }
-+
-   // Make final visual adjustments required for child views to paint.
-   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
-     const auto toolbar_bounds =
-@@ -1846,6 +1870,10 @@
+     }
+   }
+
+@@ -1846,6 +1875,12 @@
    layout_data_->window_state = delegate().GetBrowserWindowState();
    layout_data_->tab_strip_type = delegate().GetTabStripType();
    layout_data_->organizer_panel_animation = CalculateOrganizerPanelAnimation();
 +  if (IsParentedToAndVisible(views().ph_sidebar, views().browser_view)) {
++    layout_data_->ph_sidebar_width =
++        views().ph_sidebar->GetPreferredSize().width();
 +    layout_data_->revised_params.InsetHorizontal(
-+        views().ph_sidebar->GetPreferredSize().width(), /*leading=*/true);
++        layout_data_->ph_sidebar_width, /*leading=*/true);
 +  }
    layout_data_->horizontal_layout =
        CalculateHorizontalLayout(layout_data_->revised_params);
