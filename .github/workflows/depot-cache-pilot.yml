@@ -33,15 +33,23 @@ jobs:
           persist-credentials: false
       - name: Verify remote write and read with a fresh sccache process
         run: bash devutils/depot_cache_pilot.sh probe
-      - uses: ./.github/actions/prepare-environment
+      - name: Check access to the private ph.fr browser home
+        env:
+          PH_DASHBOARD_READ_TOKEN: ${{ secrets.PH_DASHBOARD_READ_TOKEN }}
+        run: |
+          if [ -z "$PH_DASHBOARD_READ_TOKEN" ]; then
+            echo '::error::Configure PH_DASHBOARD_READ_TOKEN with read access to 7-fr/ph.fr before starting the pilot.'
+            exit 1
+          fi
       - name: Check out the pinned ph.fr browser home
         uses: actions/checkout@v4
         with:
           repository: 7-fr/ph.fr
           ref: ${{ env.PILOT_DASHBOARD_SHA }}
-          token: ${{ secrets.PH_DASHBOARD_READ_TOKEN || github.token }}
+          token: ${{ secrets.PH_DASHBOARD_READ_TOKEN }}
           path: build/ph-dashboard
           persist-credentials: false
+      - uses: ./.github/actions/prepare-environment
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

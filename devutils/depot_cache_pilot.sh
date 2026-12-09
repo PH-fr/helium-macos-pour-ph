@@ -193,7 +193,7 @@ case "$1" in
     [ "$(lipo -archs "$binary")" = arm64 ]
     python3 "$python_report" marker "$scenario" \
       "$app/Frameworks/Helium Framework.framework/Versions/Current/Helium Framework" "$marker"
-    timeout -k 5s 3m node devutils/check_ph_browser.mjs "$binary"
+    timeout -k 5s 3m node devutils/check_ph_browser.mjs "$binary" "$expected"
     ;;
   *) fail "Unknown pilot command: $1" ;;
 esac
