@@ -13,7 +13,7 @@ const browser = spawn(binary, [
   '--headless', '--no-first-run', '--allow-chrome-scheme-url', '--remote-debugging-pipe',
   '--disable-background-networking', '--disable-crash-reporter', '--use-mock-keychain',
   '--user-data-dir=' + profile,
-  'chrome://ph-home/',
+  'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] })
 let stderr = ''
 browser.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
@@ -51,13 +51,16 @@ async function evaluate(sessionId, expression) {
 
 try {
   const home = await until(async () => (await send('Target.getTargets')).targetInfos.find(
-    target => target.type === 'page' && target.url === 'chrome://ph-home/',
-  ), 'L’accueil ph ne s’est pas ouvert.')
+    target => target.type === 'page' && target.url,
+  ), 'Aucun onglet de test ne s’est ouvert.')
   homeSession = await attach(home.targetId)
   await send('Runtime.enable', {}, homeSession)
   await send('Log.enable', {}, homeSession)
+  const navigation = await send('Page.navigate', { url: 'ph://home/' }, homeSession)
+  assert.ok(!navigation.errorText, navigation.errorText)
   await until(() => evaluate(homeSession, `document.querySelector('[role=status]')?.textContent.includes('Cet appareil doit être activé')`),
     'L’accueil n’a pas présenté l’état de l’appareil.')
+  assert.equal(await evaluate(homeSession, 'location.origin'), 'chrome://ph-home')
 
   // Deliver a renderer-only fixture over the same WebUI event used by the verified native cache.
   const fixture = {
@@ -68,13 +71,36 @@ try {
         id: 'raccourcis', title: 'Raccourcis', type: 'shortcuts', size: 2, height: 1,
         links: [{ id: 'aide', name: 'Aide professionnelle', description: null, url: 'https://ph.fr/aide' }],
       }] }],
-      announcements: [],
+      announcements: [{
+        id: 'ouverture', title: 'Ouverture du portail', body: 'Information pour l’officine.',
+        issuer: 'ph.fr', importance: 'important', starts_at: '2020-01-01T00:00:00Z', ends_at: null,
+        url: 'https://ph.fr/aide',
+      }],
     },
   }
   await evaluate(homeSession, `cr.webUIListenerCallback('ph-home-state', ${JSON.stringify(fixture)})`)
-  await until(() => evaluate(homeSession, `document.querySelector('h1')?.textContent === 'Pharmacie de test'
-    && [...document.links].some(link => link.textContent.includes('Aide professionnelle') && link.href === 'https://ph.fr/aide')`),
-    'Le moteur du tableau de bord n’a pas rendu le raccourci.')
+  await until(() => evaluate(homeSession, `(() => {
+    const header = document.querySelector('header.topbar');
+    const search = header?.querySelector('[role="search"]');
+    const account = header?.querySelector('[aria-label="Mon compte"]');
+    const indicator = header?.querySelector('[aria-label="Configuration à jour"]');
+    const announcement = document.querySelector('[data-widget-type="announcement"]');
+    return !!search && !!indicator && account?.textContent.includes('Pharmacie de test')
+      && search.getBoundingClientRect().right <= account.getBoundingClientRect().left
+      && account.getBoundingClientRect().right <= indicator.getBoundingClientRect().left
+      && !header.querySelector('time')
+      && !document.body.innerText.includes('Configuration publiée')
+      && announcement?.textContent.includes('Ouverture du portail')
+      && [...document.links].some(link => link.textContent.includes('Aide professionnelle') && link.href === 'https://ph.fr/aide');
+  })()`), 'Le bandeau ou les blocs publiés de l’accueil sont incomplets.')
+  const indicatorCenter = await evaluate(homeSession, `(() => {
+    const rect = document.querySelector('[aria-label="Configuration à jour"]').getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`)
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...indicatorCenter }, homeSession)
+  await until(() => evaluate(homeSession, `[...document.querySelectorAll('[data-slot="text"]')]
+    .some(element => element.textContent === 'Configuration à jour' && element.getBoundingClientRect().height > 0)`),
+    'L’infobulle de configuration ne s’est pas affichée.')
   await evaluate(homeSession, `cr.webUIListenerCallback('ph-home-state', {status:'expired'})`)
   await until(() => evaluate(homeSession, `document.querySelector('[role=status]')?.textContent.includes('a expiré')
     && !document.body.innerText.includes('Pharmacie de test')`), 'Un contenu expiré est resté visible.')
@@ -85,14 +111,14 @@ try {
   const pageSession = await attach(page.targetId)
   await until(() => evaluate(pageSession, `document.title === 'Onglet ordinaire'`), 'L’onglet ordinaire ne s’est pas ouvert.')
   const isolation = await evaluate(pageSession, `(async () => {
-    const resources = await Promise.all(['chrome://activation/activation.js', 'chrome://ph-home/home.js']
+    const resources = await Promise.all(['chrome://activation/activation.js', 'chrome://ph-home/home.js', 'ph://home/home.js']
       .map(url => fetch(url).then(() => true, () => false)));
     return { chromeSend: typeof globalThis.chrome?.send, webUiCallback: typeof globalThis.cr?.webUIListenerCallback, resources };
   })()`)
-  assert.deepEqual(isolation, { chromeSend: 'undefined', webUiCallback: 'undefined', resources: [false, false] })
+  assert.deepEqual(isolation, { chromeSend: 'undefined', webUiCallback: 'undefined', resources: [false, false, false] })
 
   const privateContext = await send('Target.createBrowserContext')
-  const privatePage = await send('Target.createTarget', { url: 'chrome://ph-home/', browserContextId: privateContext.browserContextId })
+  const privatePage = await send('Target.createTarget', { url: 'ph://home/', browserContextId: privateContext.browserContextId })
   const privateSession = await attach(privatePage.targetId)
   await until(() => evaluate(privateSession, `document.readyState === 'complete' && location.href !== 'about:blank'`),
     'Le contrôle de la navigation privée n’a pas chargé de document.')
@@ -100,10 +126,14 @@ try {
   assert.equal(await evaluate(privateSession, `!!document.querySelector('#ph-home')`), false)
   await send('Target.disposeBrowserContext', privateContext)
 
-  await evaluate(homeSession, `document.querySelector('[data-ordinary-tab]').click()`)
+  await send('Page.navigate', { url: 'chrome://ph-home/' }, homeSession)
+  await until(() => evaluate(homeSession, `document.querySelector('[role=status]')?.textContent.includes('Cet appareil doit être activé')`),
+    'L’adresse historique de l’accueil ne charge plus le portail.')
+
+  await send('Page.navigate', { url: 'chrome://newtab/' }, homeSession)
   await until(async () => (await send('Target.getTargets')).targetInfos.find(
     target => target.targetId === home.targetId && target.url === 'chrome://newtab/',
-  ), 'Le lien de navigation ordinaire n’a pas ouvert le nouvel onglet.')
+  ), 'La navigation ordinaire n’a pas ouvert le nouvel onglet.')
   console.log('Accueil, expiration, navigation ordinaire et isolement des WebUI vérifiés.')
 } catch (error) {
   console.error(error)

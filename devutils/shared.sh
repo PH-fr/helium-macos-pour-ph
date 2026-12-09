@@ -56,6 +56,8 @@ helium_custom() {
     apply_custom_patch "$custom_dir/storage.patch" &&
     apply_custom_patch "$custom_dir/downloads.patch" &&
     apply_custom_patch "$custom_dir/sidebar.patch" &&
+    apply_custom_patch "$custom_dir/ph-navigation.patch" &&
+    apply_custom_patch "$custom_dir/home-url.patch" &&
     apply_custom_patch "$custom_dir/cyber-demo.patch" &&
   python3 "$_root_dir/devutils/apply_custom_strings.py" "$custom_dir" "$_src_dir" &&
     python3 "$_main_repo/utils/replace_resources.py" "$custom_dir/resources.txt" "$custom_dir" "$_src_dir"

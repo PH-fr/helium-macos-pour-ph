@@ -6,7 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
+#include <ranges>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -25,7 +25,6 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/ph_sidebar_tab.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -34,6 +33,7 @@
 #include "components/ph_activation/activation_service.h"
 #include "components/ph_activation/grit/ph_activation_resources.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/site_instance.h"
@@ -41,12 +41,15 @@
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/ph_url_scheme.h"
+#include "content/public/common/url_constants.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/cursor/cursor.h"
@@ -57,12 +60,14 @@
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
 #include "ui/events/keycodes/keyboard_codes.h"
-#include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point_f.h"
+#include "ui/gfx/geometry/size_f.h"
 #include "ui/gfx/image/image_skia_operations.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/animation/ink_drop.h"
+#include "ui/views/animation/ink_drop_host.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/md_text_button.h"
@@ -80,12 +85,14 @@
 #include "ui/views/style/typography.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
 
 namespace {
 
 constexpr std::string_view kAppIconBase =
     "https://seven-cdn.s3.eu-west-par.io.cloud.ovh.net/media/app/";
+constexpr std::string_view kBundledAppIconPath = "/images/browser-apps/";
 constexpr size_t kMaxIconBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxIconRequests = 4;
 constexpr int kDecodedIconSize = 72;
@@ -101,7 +108,7 @@ constexpr auto kAppIconTraffic = net::DefineNetworkTrafficAnnotation(
         trigger: "A user opens or filters the catalogue, or a shortcut is visible in the sidebar."
         data: "The public icon filename. No account or installation data."
         destination: OTHER
-        destination_other: "ph public icon CDN hosted by OVHcloud."
+        destination_other: "The ph.fr origin or its public icon CDN hosted by OVHcloud."
       }
       policy {
         cookies_allowed: NO
@@ -125,6 +132,22 @@ gfx::Size FitIcon(const gfx::ImageSkia& image, int size) {
                    std::max(1, static_cast<int>(image.height() * scale)));
 }
 
+bool HasSagittaIcon(const base::DictValue& app) {
+  const auto* filename = app.FindString("icon_filename");
+  return filename && filename->starts_with("sagitta-");
+}
+
+gfx::ImageSkia CreateSagittaIcon(const gfx::ImageSkia& image, int size) {
+  const int radius = size / 5;
+  const int artwork_size =
+      image.width() == image.height() ? size : size - radius;
+  const auto artwork = gfx::ImageSkiaOperations::CreateResizedImage(
+      image, skia::ImageOperations::RESIZE_BEST, FitIcon(image, artwork_size));
+  const auto tile = gfx::ImageSkiaOperations::CreateImageWithRoundRectBackground(
+      gfx::SizeF(size, size), radius, SkColorSetRGB(0xf6, 0xf8, 0xf7), artwork);
+  return gfx::ImageSkiaOperations::CreateImageWithRoundRectClip(radius, tile);
+}
+
 }  // namespace
 
 class PhAppIconLoader : public content::WebContentsObserver {
@@ -145,10 +168,19 @@ class PhAppIconLoader : public content::WebContentsObserver {
       return;
     }
     const auto mime = AppIconMime(*filename);
-    if (mime.empty() || *address != base::StrCat({kAppIconBase, *filename})) {
+    if (mime.empty()) {
       return;
     }
     const GURL url(*address);
+    if (*address != base::StrCat({kAppIconBase, *filename})) {
+      const auto* service = ph_activation::ActivationService::Get();
+      const GURL origin = service ? service->GetHomeOrigin() : GURL();
+      if (!origin.is_valid() ||
+          *address != origin.Resolve(base::StrCat({kBundledAppIconPath, *filename}))
+                          .spec()) {
+        return;
+      }
+    }
     if (auto hit = cache_.Get(url); hit != cache_.end()) {
       std::move(reply).Run(hit->second);
       return;
@@ -407,12 +439,31 @@ namespace {
 
 constexpr int kMaxRailSlots = 5;
 constexpr int kRailButtonSize = 38;
+constexpr int kRailAppIconSize = 22;
 constexpr int kRailSpacing = 4;
-constexpr int kRailBottomInset = 6;
+constexpr int kRailInset = 6;
+// Match the ph.fr primary sidebar in light mode. The rail is brand chrome.
+constexpr SkColor kRailBackground = SkColorSetRGB(0x12, 0x36, 0x2d);
+constexpr SkColor kRailForeground = SkColorSetRGB(0xe0, 0xf5, 0xe9);
+constexpr SkColor kRailSelection = SkColorSetRGB(0x33, 0x5e, 0x4f);
 constexpr std::string_view kHomeEntry = "service:home";
+constexpr std::string_view kProtectionEntry = "ph:protection";
+bool IsBrowserPage(const GURL& url, std::string_view host) {
+  return url.host() == host &&
+         (url.SchemeIs(content::kChromeUIScheme) ||
+          url.SchemeIs(content::kPhUIScheme));
+}
+
+bool IsHomePage(const GURL& url) {
+  return IsBrowserPage(url, ph_activation::kHomeHost) ||
+         IsBrowserPage(url, ph_activation::kHomeAliasHost);
+}
+
 constexpr size_t kCatalogBatchSize = 48;
 constexpr int kCatalogCardHeight = 86;
 constexpr int kCatalogCardGap = 12;
+constexpr int kCatalogIconSize = 36;
+constexpr int kSagittaCatalogIconSize = 44;
 
 class CatalogSymbolButton : public views::MdTextButton {
   METADATA_HEADER(CatalogSymbolButton, views::MdTextButton)
@@ -463,23 +514,77 @@ views::BoxLayout* Stack(views::View* view,
       views::BoxLayout::Orientation::kVertical, insets, spacing));
 }
 
+void StyleRailButton(views::MdTextButton* button) {
+  button->SetStyle(ui::ButtonStyle::kText);
+  button->SetCustomPadding(gfx::Insets());
+  button->SetCornerRadius(8);
+  button->SetEnabledTextColors(kRailForeground);
+  button->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+  views::InkDrop::Get(button)->SetBaseColor(kRailForeground);
+  views::InkDrop::Get(button)->SetHighlightOpacity(0.10f);
+}
+
+gfx::ImageSkia BuildHomeLogo() {
+  const gfx::Image& resource = ui::ResourceBundle::GetSharedInstance()
+                                   .GetImageNamed(IDR_PH_SIDEBAR_LOGO);
+  if (resource.IsEmpty()) {
+    return {};
+  }
+  const SkBitmap& logo = *resource.ToImageSkia()->bitmap();
+  gfx::Rect bounds;
+  size_t visible_pixels = 0;
+  size_t dark_ink_pixels = 0;
+  for (int y = 0; y < logo.height(); ++y) {
+    for (int x = 0; x < logo.width(); ++x) {
+      const SkColor pixel = logo.getColor(x, y);
+      if (SkColorGetA(pixel) < 128) {
+        continue;
+      }
+      bounds.Union(gfx::Rect(x, y, 1, 1));
+      ++visible_pixels;
+      const int red = SkColorGetR(pixel);
+      const int green = SkColorGetG(pixel);
+      const int blue = SkColorGetB(pixel);
+      if (red < blue && blue < green && green < 128) {
+        ++dark_ink_pixels;
+      }
+    }
+  }
+  SkBitmap cropped;
+  const auto crop = SkIRect::MakeXYWH(bounds.x(), bounds.y(), bounds.width(),
+                                    bounds.height());
+  if (!logo.extractSubset(&cropped, crop)) {
+    return {};
+  }
+
+  // The dark artwork uses dark green ink, a lime dot and a white counter.
+  // Preserve the dot and antialiasing while opening the counter onto the rail.
+  SkBitmap light;
+  if (dark_ink_pixels > visible_pixels / 2 &&
+      light.tryAllocN32Pixels(cropped.width(), cropped.height())) {
+    for (int y = 0; y < cropped.height(); ++y) {
+      for (int x = 0; x < cropped.width(); ++x) {
+        const SkColor pixel = cropped.getColor(x, y);
+        const auto red = SkColorGetR(pixel);
+        const bool accent =
+            SkColorGetG(pixel) > red && red > SkColorGetB(pixel);
+        const auto opacity = (SkColorGetA(pixel) * (255 - red) + 127) / 255;
+        *light.getAddr32(x, y) = SkPreMultiplyColor(
+            accent ? pixel : SkColorSetA(SK_ColorWHITE, opacity));
+      }
+    }
+    light.setImmutable();
+    cropped = light;
+  }
+
+  const auto image = gfx::ImageSkia::CreateFrom1xBitmap(cropped);
+  return gfx::ImageSkiaOperations::CreateResizedImage(
+      image, skia::ImageOperations::RESIZE_BEST, FitIcon(image, 32));
+}
+
 ui::ImageModel HomeLogo() {
-  const gfx::Size size(32, 16);
-  const auto* logo = ui::ResourceBundle::GetSharedInstance()
-                         .GetImageNamed(IDR_PH_SIDEBAR_LOGO)
-                         .ToImageSkia();
-  return ui::ImageModel::FromImageGenerator(
-      base::BindRepeating(
-          [](const gfx::ImageSkia& logo, const ui::ColorProvider* colors) {
-            if (colors && color_utils::IsDark(colors->GetColor(kColorToolbar))) {
-              return gfx::ImageSkiaOperations::CreateColorMask(
-                  logo, colors->GetColor(kColorToolbarButtonIcon));
-            }
-            return logo;
-          },
-          gfx::ImageSkiaOperations::CreateResizedImage(
-              *logo, skia::ImageOperations::RESIZE_BEST, size)),
-      size);
+  static const base::NoDestructor<gfx::ImageSkia> logo{BuildHomeLogo()};
+  return ui::ImageModel::FromImageSkia(*logo);
 }
 
 class EntryButton : public views::MdTextButton {
@@ -489,17 +594,24 @@ class EntryButton : public views::MdTextButton {
   EntryButton(std::string key, std::u16string label,
               const base::DictValue* app, PressedCallback callback)
       : MdTextButton(std::move(callback),
-                     key == kHomeEntry ? std::u16string() : Initials(label)),
+                     key == kHomeEntry || key == kProtectionEntry
+                         ? std::u16string()
+                         : Initials(label)),
         key(std::move(key)) {
     SetTooltipText(label);
     GetViewAccessibility().SetName(label);
     GetViewAccessibility().SetRole(ax::mojom::Role::kTab);
-    SetCustomPadding(gfx::Insets(0));
-    SetPreferredSize(gfx::Size(38, 38));
+    StyleRailButton(this);
     if (this->key == kHomeEntry) {
       SetImageModel(STATE_NORMAL, HomeLogo());
+    } else if (this->key == kProtectionEntry) {
+      SetAppearDisabledInInactiveWidget(false);
+      SetImageModel(STATE_NORMAL, ui::ImageModel::FromVectorIcon(
+                                      vector_icons::kShieldCheckIcon,
+                                      kRailForeground, 26));
     }
     if (app) {
+      sagitta_icon_ = this->key.starts_with("app:") && HasSagittaIcon(*app);
       for (const char* field : {"icon_filename", "icon_url"}) {
         if (const auto* value = app->FindString(field)) {
           icon_.Set(field, *value);
@@ -509,13 +621,17 @@ class EntryButton : public views::MdTextButton {
   }
 
   void Select(bool selected) {
-    SetStyle(selected ? ui::ButtonStyle::kTonal : ui::ButtonStyle::kText);
+    SetBgColorOverrideDeprecated(selected ? kRailSelection : SK_ColorTRANSPARENT);
     GetViewAccessibility().SetIsSelected(selected);
   }
 
   void SetFavicon(const gfx::Image& favicon) {
     if (key != kHomeEntry && !has_catalog_icon_ && !favicon.IsEmpty()) {
-      SetImageModel(STATE_NORMAL, ui::ImageModel::FromImage(favicon));
+      const auto icon = sagitta_icon_
+          ? ui::ImageModel::FromImageSkia(
+                CreateSagittaIcon(*favicon.ToImageSkia(), kRailAppIconSize))
+          : ui::ImageModel::FromImage(favicon);
+      SetImageModel(STATE_NORMAL, icon);
       SetText(u"");
     }
   }
@@ -534,9 +650,12 @@ class EntryButton : public views::MdTextButton {
  private:
   void SetCatalogIcon(const gfx::ImageSkia& image) {
     has_catalog_icon_ = true;
-    SetImageModel(STATE_NORMAL, ui::ImageModel::FromImageSkia(
-        gfx::ImageSkiaOperations::CreateResizedImage(
-            image, skia::ImageOperations::RESIZE_BEST, FitIcon(image, 22))));
+    const auto icon = sagitta_icon_
+        ? CreateSagittaIcon(image, kRailAppIconSize)
+        : gfx::ImageSkiaOperations::CreateResizedImage(
+              image, skia::ImageOperations::RESIZE_BEST,
+              FitIcon(image, kRailAppIconSize));
+    SetImageModel(STATE_NORMAL, ui::ImageModel::FromImageSkia(icon));
     SetText(u"");
   }
 
@@ -549,6 +668,7 @@ class EntryButton : public views::MdTextButton {
     return initials;
   }
   base::DictValue icon_;
+  bool sagitta_icon_ = false;
   bool has_catalog_icon_ = false;
   base::WeakPtrFactory<EntryButton> weak_{this};
 };
@@ -567,9 +687,8 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
     overflow_ = AddChildView(std::make_unique<views::MdTextButton>(
         base::BindRepeating(&RailGroup::ShowOverflow, base::Unretained(this)),
         u"…"));
-    overflow_->SetCustomPadding(gfx::Insets(0));
-    overflow_->SetStyle(ui::ButtonStyle::kText);
-    const char16_t* label = apps ? u"Autres applications" : u"Autres services";
+    StyleRailButton(overflow_);
+    const char16_t* label = apps ? u"Autres applications ajoutées" : u"Autres applications de l’administration";
     overflow_->SetTooltipText(label);
     overflow_->GetViewAccessibility().SetName(label);
     overflow_->SetVisible(false);
@@ -584,11 +703,16 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
     entries_.clear();
     for (const auto& value : entries) {
       const auto& entry = value.GetDict();
-      auto& [key, name] = entries_.emplace_back(
-          prefix_ + *entry.FindString("id"), Name(entry));
+      auto key = prefix_ + *entry.FindString("id");
+      if (key == kHomeEntry) {
+        continue;
+      }
+      const auto& [entry_key, name] =
+          entries_.emplace_back(std::move(key), Name(entry));
       if (buttons_.size() < kMaxRailSlots) {
         buttons_.push_back(AddChildView(std::make_unique<EntryButton>(
-            key, name, icons_ ? &entry : nullptr, base::BindRepeating(open_, key))));
+            entry_key, name, icons_ ? &entry : nullptr,
+            base::BindRepeating(open_, entry_key))));
       }
     }
     InvalidateLayout();
@@ -606,9 +730,11 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
   }
 
   void Select(std::string_view key) {
+    selected_ = key;
     for (auto* button : buttons_) {
       button->Select(button->key == key);
     }
+    UpdateOverflowSelection();
   }
 
   void SetFavicon(std::string_view key, const gfx::Image& image) {
@@ -627,6 +753,14 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
                : slots_;
   }
 
+  void UpdateOverflowSelection() {
+    const bool active = std::ranges::any_of(
+        entries_ | std::views::drop(visible_entries()),
+        [&](const auto& entry) { return entry.first == selected_; });
+    overflow_->SetBgColorOverrideDeprecated(active ? kRailSelection
+                                                   : SK_ColorTRANSPARENT);
+  }
+
   void Layout(PassKey) override {
     int index = 0;
     for (auto* button : buttons_) {
@@ -640,6 +774,7 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
       ++index;
     }
     overflow_->SetVisible(slots_ > visible_entries());
+    UpdateOverflowSelection();
     overflow_->SetBounds(0, visible_entries() * (kRailButtonSize + kRailSpacing),
                          width(), kRailButtonSize);
     LayoutSuperclass<views::View>(this);
@@ -671,6 +806,7 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
   ui::SimpleMenuModel menu_{this};
   std::unique_ptr<views::MenuRunner> menu_runner_;
   int slots_ = 0;
+  std::string selected_;
 };
 
 BEGIN_METADATA(RailGroup)
@@ -680,8 +816,10 @@ class CatalogAppButton : public views::Button {
   METADATA_HEADER(CatalogAppButton, views::Button)
 
  public:
-  CatalogAppButton(const std::u16string& name, PressedCallback callback)
-      : Button(std::move(callback)) {
+  CatalogAppButton(const std::u16string& name,
+                   bool sagitta_icon,
+                   PressedCallback callback)
+      : Button(std::move(callback)), sagitta_icon_(sagitta_icon) {
     SetFocusBehavior(FocusBehavior::ALWAYS);
     SetTooltipText(name);
     GetViewAccessibility().SetName(name);
@@ -697,7 +835,9 @@ class CatalogAppButton : public views::Button {
 
     icon_ = content->AddChildView(std::make_unique<views::View>());
     icon_->SetLayoutManager(std::make_unique<views::FillLayout>());
-    icon_->SetPreferredSize(gfx::Size(36, 36));
+    const int icon_size = sagitta_icon_ ? kSagittaCatalogIconSize
+                                        : kCatalogIconSize;
+    icon_->SetPreferredSize(gfx::Size(icon_size, icon_size));
     icon_->GetViewAccessibility().SetIsIgnored(true);
     auto* initial = icon_->AddChildView(std::make_unique<views::Label>(
         name.substr(0, 1), views::style::CONTEXT_DIALOG_TITLE));
@@ -710,9 +850,14 @@ class CatalogAppButton : public views::Button {
 
   void SetIcon(const gfx::ImageSkia& image) {
     icon_->RemoveAllChildViews();
+    const auto icon = sagitta_icon_
+                          ? CreateSagittaIcon(image, kSagittaCatalogIconSize)
+                          : image;
     auto* view = icon_->AddChildView(std::make_unique<views::ImageView>(
-        ui::ImageModel::FromImageSkia(image)));
-    view->SetImageSize(FitIcon(image, 36));
+        ui::ImageModel::FromImageSkia(icon)));
+    if (!sagitta_icon_) {
+      view->SetImageSize(FitIcon(image, kCatalogIconSize));
+    }
     view->GetViewAccessibility().SetIsIgnored(true);
   }
 
@@ -736,6 +881,7 @@ class CatalogAppButton : public views::Button {
     SetBackground(views::CreateRoundedRectBackground(color, kCornerRadius));
   }
 
+  const bool sagitta_icon_;
   raw_ptr<views::View> icon_ = nullptr;
 };
 
@@ -748,10 +894,11 @@ class CatalogTile : public views::View {
  public:
   CatalogTile(std::string id,
               const std::u16string& name,
+              bool sagitta_icon,
               views::Button::PressedCallback open)
       : id_(std::move(id)) {
     app_ = AddChildView(
-        std::make_unique<CatalogAppButton>(name, std::move(open)));
+        std::make_unique<CatalogAppButton>(name, sagitta_icon, std::move(open)));
   }
 
   void SetRemoveAction(base::RepeatingClosure remove) {
@@ -869,7 +1016,7 @@ class AppCatalog : public views::View,
     category_scroll->SetHorizontalScrollBarMode(views::ScrollView::ScrollBarMode::kDisabled);
     category_scroll->ClipHeightTo(0, 0);
     categories_ = category_scroll->SetContents(std::make_unique<views::View>());
-    Stack(categories_, {}, 6);
+    Stack(categories_, {}, 4);
 
     auto* main = body->AddChildView(std::make_unique<views::View>());
     columns->SetFlexForView(main, 1);
@@ -959,41 +1106,41 @@ class AppCatalog : public views::View,
     buttons_.clear();
     category_ids_.clear();
     categories_->RemoveAllChildViews();
-    AddHeading(u"Catégories");
     AddFilter({}, u"Toutes les applications");
 
     using Group = CatalogFilter::Group;
-    std::map<std::u16string, std::vector<CatalogFilter>> category_options;
-    if (const auto* terms = data_.FindList("categories")) {
-      for (const auto& value : *terms) {
-        const auto& term = value.GetDict();
-        const auto& id = *term.FindString("id");
-        category_ids_.emplace(*term.FindString("name"), id);
-        category_options[Name(term)].push_back({Group::kCategory, id});
-      }
-    }
-    std::set<std::string> legacy_categories;
-    for (const auto& value : Entries(data_, true)) {
-      auto category = CategoryOf(value.GetDict());
-      if (category.group == Group::kLegacyCategory && legacy_categories.insert(category.id).second) {
-        category_options[base::UTF8ToUTF16(category.id)].push_back(std::move(category));
-      }
-    }
-    for (const auto& [label, filters] : category_options) {
-      for (const auto& filter : filters) {
-        AddFilter(filter, label);
-      }
-    }
-
     if (const auto* terms = data_.FindList("collections"); terms && !terms->empty()) {
-      auto* separator = categories_->AddChildView(std::make_unique<views::Separator>());
-      separator->GetViewAccessibility().SetIsIgnored(true);
       AddHeading(u"Collections");
       for (const auto& value : *terms) {
         const auto& term = value.GetDict();
         AddFilter({Group::kCollection, *term.FindString("id")}, Name(term));
       }
+      auto* separator = categories_->AddChildView(std::make_unique<views::Separator>());
+      separator->GetViewAccessibility().SetIsIgnored(true);
     }
+
+    AddHeading(u"Catégories");
+    if (const auto* terms = data_.FindList("categories")) {
+      // The server returns categories in display order.
+      for (const auto& value : *terms) {
+        const auto& term = value.GetDict();
+        const auto& id = *term.FindString("id");
+        category_ids_.emplace(*term.FindString("name"), id);
+        AddFilter({Group::kCategory, id}, Name(term));
+      }
+    }
+    std::map<std::u16string, CatalogFilter> legacy_categories;
+    for (const auto& value : Entries(data_, true)) {
+      auto category = CategoryOf(value.GetDict());
+      if (category.group == Group::kLegacyCategory) {
+        auto label = base::UTF8ToUTF16(category.id);
+        legacy_categories.try_emplace(std::move(label), std::move(category));
+      }
+    }
+    for (const auto& [label, filter] : legacy_categories) {
+      AddFilter(filter, label);
+    }
+
     if (std::ranges::none_of(buttons_, [&](const auto& option) { return option.first == filter_; })) {
       filter_ = {};
     }
@@ -1120,7 +1267,7 @@ class AppCatalog : public views::View,
       const auto& app = apps[matches_[i]].GetDict();
       const auto& id = *app.FindString("id");
       auto* tile = results_->AddChildView(std::make_unique<CatalogTile>(
-          id, Name(app),
+          id, Name(app), HasSagittaIcon(app),
           base::BindRepeating(&AppCatalog::OpenTile, weak_.GetWeakPtr(), id)));
       if (FindEntry(service->sidebar(), "app:" + id)) {
         tile->SetRemoveAction(RemoveAction(id));
@@ -1236,15 +1383,21 @@ PhSidebarView::PhSidebarView(BrowserView* browser_view,
       icons_(std::make_unique<PhAppIconLoader>(browser_view->browser()->GetProfile())) {
   SetVisible(false);
   SetPreferredSize(gfx::Size(kWidth, 0));
-  SetBackground(views::CreateSolidBackground(kColorToolbar));
+  SetBackground(views::CreateSolidBackground(kRailBackground));
   GetViewAccessibility().SetName(u"Services et applications");
   const auto open = base::BindRepeating(&PhSidebarView::Open, weak_.GetWeakPtr());
-  services_ = AddChildView(std::make_unique<RailGroup>(false, open));
+  home_ = AddChildView(std::make_unique<EntryButton>(
+      std::string(kHomeEntry), u"Accueil ph.fr", nullptr,
+      base::BindRepeating(open, std::string(kHomeEntry))));
+  protection_ = AddChildView(std::make_unique<EntryButton>(
+      std::string(kProtectionEntry), u"Protection", nullptr,
+      base::BindRepeating(open, std::string(kProtectionEntry))));
+  services_ = AddChildView(std::make_unique<RailGroup>(false, open, icons_->GetWeakPtr()));
   apps_ = AddChildView(std::make_unique<RailGroup>(true, open, icons_->GetWeakPtr()));
   auto* button = AddChildView(std::make_unique<CatalogSymbolButton>(
       base::BindRepeating(&PhSidebarView::ShowCatalog, weak_.GetWeakPtr()),
       u"+", 10, u"Ajouter une application"));
-  button->SetPreferredSize(gfx::Size(38, 38));
+  StyleRailButton(button);
   add_ = button;
 
   browser_view_->browser()->GetTabStripModel()->AddObserver(this);
@@ -1261,30 +1414,34 @@ void PhSidebarView::Layout(PassKey) {
   auto* services = static_cast<RailGroup*>(services_.get());
   auto* apps = static_cast<RailGroup*>(apps_.get());
   constexpr int step = kRailButtonSize + kRailSpacing;
-  const int add_y = std::max(0, height() - kRailBottomInset - kRailButtonSize);
-  const int available = add_y / step;
+  const int button_width = std::max(0, width() - 2 * kRailInset);
+  const int groups_top = kRailInset + 2 * step;
+  const int add_y = std::max(0, height() - kRailInset - kRailButtonSize);
+  const int groups_bottom = add_->GetVisible() ? add_y : height();
+  const int available = std::max(0, groups_bottom - groups_top) / step;
   int upper = std::min(services->wanted_slots(), (available + 1) / 2);
   const int lower = std::min(apps->wanted_slots(), available - upper);
   upper = std::min(services->wanted_slots(), available - lower);
   const auto group_height = [](int slots) {
     return slots > 0 ? slots * step - kRailSpacing : 0;
   };
-  constexpr int inset = 6;
-  const int button_width = std::max(0, width() - 2 * inset);
+  home_->SetBounds(kRailInset, kRailInset, button_width, kRailButtonSize);
+  protection_->SetBounds(kRailInset, kRailInset + step, button_width,
+                         kRailButtonSize);
   services->SetSlots(upper);
-  services->SetBounds(inset, 0, button_width, group_height(upper));
+  services->SetBounds(kRailInset, groups_top, button_width, group_height(upper));
   apps->SetSlots(lower);
-  apps->SetBounds(inset,
-                  std::max(0, add_y - kRailSpacing - group_height(lower)),
+  apps->SetBounds(kRailInset, add_y - kRailSpacing - group_height(lower),
                   button_width, group_height(lower));
-  add_->SetBounds(inset, add_y, button_width, kRailButtonSize);
+  add_->SetBounds(kRailInset, add_y, button_width, kRailButtonSize);
   LayoutSuperclass<views::AccessiblePaneView>(this);
 }
 
 void PhSidebarView::Update() {
   auto* service = ph_activation::ActivationService::Get();
   const bool active = service && service->HasSidebar();
-  const bool visible = active && browser_view_->GetIsNormalType();
+  const bool visible = service && browser_view_->GetIsNormalType();
+  add_->SetVisible(active);
   if (visible != GetVisible()) {
     SetVisible(visible);
     browser_view_->InvalidateLayout();
@@ -1299,7 +1456,7 @@ void PhSidebarView::Update() {
     Rebuild();
     CloseMissingTabs();
   }
-  if (!visible || pharmacy_changed) {
+  if (!active || pharmacy_changed) {
     CloseCatalog();
   }
 }
@@ -1315,10 +1472,22 @@ void PhSidebarView::Rebuild() {
 }
 
 void PhSidebarView::UpdateSelection() {
-  const auto* active = PhSidebarTab::From(
-      browser_view_->browser()->GetTabStripModel()->GetActiveWebContents());
+  auto* contents =
+      browser_view_->browser()->GetTabStripModel()->GetActiveWebContents();
+  const auto* active = PhSidebarTab::From(contents);
+  const auto key = active ? std::string_view(active->entry) : std::string_view();
+  const auto* activation = ph_activation::ActivationService::Get();
+  const GURL url = contents ? contents->GetVisibleURL() : GURL();
+  const bool home = IsHomePage(url);
+  const bool protection = (IsBrowserPage(url, "settings") &&
+                           url.path() == "/privacy") ||
+      (activation && (url.path() == "/securite" ||
+                      url.path().starts_with("/securite/")) &&
+       url::Origin::Create(activation->GetHomeOrigin()).IsSameOriginWith(url));
+  static_cast<EntryButton*>(home_.get())->Select(home);
+  static_cast<EntryButton*>(protection_.get())->Select(protection);
   for (auto* list : {services_.get(), apps_.get()}) {
-    static_cast<RailGroup*>(list)->Select(active ? active->entry : std::string_view());
+    static_cast<RailGroup*>(list)->Select(key);
   }
   dim_tab_strips_.Run(active != nullptr);
 }
@@ -1335,6 +1504,9 @@ void PhSidebarView::OnTabStripModelChanged(
 
 void PhSidebarView::OnTabChangedAt(tabs::TabInterface* tab, TabChangeType) {
   auto* contents = tab->GetContents();
+  if (contents == browser_view_->browser()->GetTabStripModel()->GetActiveWebContents()) {
+    UpdateSelection();
+  }
   const auto* tag = PhSidebarTab::From(contents);
   if (!tag) {
     return;
@@ -1352,32 +1524,57 @@ void PhSidebarView::CloseMissingTabs() {
   const auto* pharmacy = sidebar_.FindString("pharmacy_id");
   for (int i = model->count() - 1; i >= 0; --i) {
     const auto* tag = PhSidebarTab::From(model->GetWebContentsAt(i));
-    if (tag && (!pharmacy || tag->pharmacy != *pharmacy ||
-                !FindEntry(sidebar_, tag->entry))) {
+    if (tag && tag->entry != kHomeEntry && tag->entry != kProtectionEntry &&
+        (!pharmacy || tag->pharmacy != *pharmacy ||
+         !FindEntry(sidebar_, tag->entry))) {
       model->CloseWebContentsAt(i, TabCloseTypes::CLOSE_NONE);
     }
   }
 }
 
 void PhSidebarView::Open(std::string entry) {
-  const auto* row = FindEntry(sidebar_, entry);
+  const bool home = entry == kHomeEntry;
+  const bool protection = entry == kProtectionEntry;
+  const bool builtin = home || protection;
+  const auto* row = builtin ? nullptr : FindEntry(sidebar_, entry);
   const auto* pharmacy = sidebar_.FindString("pharmacy_id");
-  if (!row || !pharmacy) {
+  if (!builtin && (!row || !pharmacy)) {
+    return;
+  }
+  GURL url;
+  if (home) {
+    url = GURL(ph_activation::kHomeUrl);
+  } else if (protection) {
+    const auto* activation = ph_activation::ActivationService::Get();
+    url = activation && activation->HasSidebar()
+              ? activation->GetHomeOrigin().Resolve(
+                    pharmacy ? "/securite?contexte=pharmacy%3A" + *pharmacy
+                             : "/securite")
+              : GURL("chrome://settings/privacy");
+  } else {
+    url = GURL(*row->FindString("url"));
+  }
+  if (!url.is_valid()) {
     return;
   }
   auto* browser = browser_view_->browser();
   auto* model = browser->GetTabStripModel();
   for (int i = 0; i < model->count(); ++i) {
-    const auto* tag = PhSidebarTab::From(model->GetWebContentsAt(i));
-    if (tag && tag->entry == entry && tag->pharmacy == *pharmacy) {
+    auto* contents = model->GetWebContentsAt(i);
+    const auto* tag = PhSidebarTab::From(contents);
+    const auto& visible = contents->GetVisibleURL();
+    if ((home && IsHomePage(visible)) ||
+        (protection && visible == url)) {
+      model->ActivateTabAt(i);
+      return;
+    }
+    if (!builtin && tag && tag->entry == entry && tag->pharmacy == *pharmacy) {
       model->ActivateTabAt(i);
       return;
     }
   }
-  const bool home = entry == kHomeEntry;
-  GURL url(home ? ph_activation::kHomeUrl : *row->FindString("url"));
   auto* profile = browser->GetProfile();
-  auto site_instance = home
+  auto site_instance = builtin
       ? content::SiteInstance::CreateForURL(profile, url)
       : content::SiteInstance::CreateForFixedStoragePartition(
             profile, url, content::StoragePartitionConfig::Create(
@@ -1385,7 +1582,9 @@ void PhSidebarView::Open(std::string entry) {
   auto contents = content::WebContents::Create(
       content::WebContents::CreateParams(profile, site_instance));
   auto* page = contents.get();
-  PhSidebarTab::Mark(page, std::move(entry), *pharmacy);
+  if (!protection) {
+    PhSidebarTab::Mark(page, std::move(entry), builtin ? "" : *pharmacy);
+  }
   model->InsertWebContentsAt(model->count(), std::move(contents),
                              AddTabTypes::ADD_ACTIVE | AddTabTypes::ADD_FORCE_INDEX);
   page->GetController().LoadURL(url, content::Referrer(),

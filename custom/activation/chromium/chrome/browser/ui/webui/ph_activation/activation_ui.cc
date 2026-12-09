@@ -12,10 +12,13 @@
 #include "base/json/json_writer.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/ph_activation/activation_service.h"
 #include "components/ph_activation/grit/ph_activation_resources.h"
+#include "components/search_engines/template_url_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
@@ -25,6 +28,7 @@
 #include "content/public/common/url_constants.h"
 #include "net/base/isolation_info.h"
 #include "net/base/load_flags.h"
+#include "net/base/network_interfaces.h"
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -166,6 +170,9 @@ class HomeHandler : public content::WebUIMessageHandler {
     web_ui()->RegisterMessageCallback(
         "phHomeRefresh",
         base::BindRepeating(&HomeHandler::Refresh, base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "phHomeSearch",
+        base::BindRepeating(&HomeHandler::Search, base::Unretained(this)));
   }
 
  private:
@@ -197,9 +204,17 @@ class HomeHandler : public content::WebUIMessageHandler {
     }
     auto state = service->GetHomeState();
     state.Set("presentation_url", service->GetPresentationUrl().spec());
+    if (service->HasSidebar()) {
+      state.Set("workstation", net::GetHostName());
+    }
     const GURL sign_in_url = service->GetHomeSignInUrl();
     if (sign_in_url.is_valid()) {
       state.Set("sign_in_url", sign_in_url.spec());
+      GURL::Replacements profile, elevation;
+      profile.SetPathStr("/accueil/profil");
+      elevation.SetPathStr("/accueil/habilitation");
+      state.Set("profile_url", sign_in_url.ReplaceComponents(profile).spec());
+      state.Set("elevation_url", sign_in_url.ReplaceComponents(elevation).spec());
     }
     const int version = state.FindInt("version").value_or(0);
     if (version != version_) {
@@ -212,6 +227,31 @@ class HomeHandler : public content::WebUIMessageHandler {
   void Refresh(const base::ListValue& args) {
     if (auto* service = ActivationService::Get(); service && args.empty()) {
       service->RefreshHomeConfiguration();
+    }
+  }
+
+  void Search(const base::ListValue& args) {
+    if (!IsJavascriptAllowed() || args.size() != 2 || !args[0].is_string() ||
+        !args[1].is_string()) {
+      return;
+    }
+
+    const auto& id = args[0].GetString();
+    const std::string_view query =
+        base::TrimWhitespaceASCII(args[1].GetString(), base::TRIM_ALL);
+    auto* contents = web_ui()->GetWebContents();
+    auto* search = TemplateURLServiceFactory::GetForProfile(
+        Profile::FromBrowserContext(contents->GetBrowserContext()));
+    GURL url;
+    if (search && !query.empty() && query.size() <= 720) {
+      url = search->GenerateSearchURLForDefaultSearchProvider(
+          base::UTF8ToUTF16(query));
+    }
+    const bool can_open = url.SchemeIsHTTPOrHTTPS();
+    ResolveJavascriptCallback(base::Value(id), base::Value(can_open));
+    if (can_open) {
+      contents->GetController().LoadURL(url, content::Referrer(),
+                                       ui::PAGE_TRANSITION_GENERATED, "");
     }
   }
 
@@ -242,7 +282,8 @@ class HomeHandler : public content::WebUIMessageHandler {
       Reply(id, 503);
       return;
     }
-    if (method != "GET" && csrf_.empty()) {
+    const bool acknowledgment = method == "POST" && path.starts_with("/annonces/");
+    if (method != "GET" && !acknowledgment && csrf_.empty()) {
       Reply(id, 401);
       return;
     }
@@ -250,10 +291,12 @@ class HomeHandler : public content::WebUIMessageHandler {
     service->AuthorizeHomeRequest(
         method, path,
         base::BindOnce(&HomeHandler::Send, weak_.GetWeakPtr(), id, method,
-                       std::move(*encoded), method == "GET" && path.empty()));
+                       std::move(*encoded), method == "GET" && path.empty(),
+                       acknowledgment));
   }
 
   void Send(std::string id, std::string method, std::string body, bool session,
+            bool acknowledgment,
             std::optional<ActivationService::HomeAuthorization> authorization) {
     if (!authorization) {
       requests_.erase(id);
@@ -263,7 +306,9 @@ class HomeHandler : public content::WebUIMessageHandler {
     auto request = std::make_unique<network::ResourceRequest>();
     request->url = authorization->url;
     request->method = method;
-    request->credentials_mode = network::mojom::CredentialsMode::kInclude;
+    request->credentials_mode = acknowledgment
+        ? network::mojom::CredentialsMode::kOmit
+        : network::mojom::CredentialsMode::kInclude;
     request->redirect_mode = network::mojom::RedirectMode::kError;
     request->load_flags = net::LOAD_BYPASS_CACHE | net::LOAD_DISABLE_CACHE;
     const auto origin = url::Origin::Create(authorization->url);
@@ -272,9 +317,13 @@ class HomeHandler : public content::WebUIMessageHandler {
     request->trusted_params->isolation_info = net::IsolationInfo::CreateForInternalRequest(origin);
     request->site_for_cookies = request->trusted_params->isolation_info.site_for_cookies();
     request->headers.SetHeader("Accept", "application/json");
+    if (session) {
+      request->headers.SetHeader(kNavigationHeader,
+                                 ActivationService::BrowserRunId());
+    }
     request->headers.SetHeader("DPoP", authorization->proof);
     request->headers.SetHeader("Authorization", "DPoP " + authorization->token);
-    if (method != "GET") {
+    if (method != "GET" && !acknowledgment) {
       if (csrf_.empty()) {
         requests_.erase(id);
         Reply(id, 401);
@@ -393,6 +442,7 @@ HomeUI::HomeUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
   source->SetDefaultResource(IDR_PH_HOME_HTML);
   source->AddResourcePath("home.js", IDR_PH_HOME_JS);
   source->AddResourcePath("home.css", IDR_PH_HOME_CSS);
+  source->AddResourcePath("public-sans.woff2", IDR_PH_HOME_PUBLIC_SANS);
   std::string images = "img-src 'self' data:";
   if (auto* service = ActivationService::Get(); service && service->GetHomeOrigin().is_valid()) {
     images += " " + service->GetHomeOrigin().Resolve("/images/").spec();

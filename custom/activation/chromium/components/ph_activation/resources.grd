@@ -15,6 +15,7 @@
       <include name="IDR_PH_SIDEBAR_LOGO" file="resources/sidebar-logo.png" type="BINDATA" />
       <include name="IDR_PH_ACTIVATION_DM_SANS" file="resources/dm-sans.woff2" type="BINDATA" />
       <include name="IDR_PH_ACTIVATION_FRAUNCES" file="resources/fraunces.woff2" type="BINDATA" />
+      <include name="IDR_PH_HOME_PUBLIC_SANS" file="resources/public-sans.woff2" type="BINDATA" />
       <include name="IDR_PH_HOME_HTML" file="resources/home.html" type="BINDATA" />
       <include name="IDR_PH_HOME_JS" file="resources/home.js" type="BINDATA" />
       <include name="IDR_PH_HOME_CSS" file="resources/home.css" type="BINDATA" />

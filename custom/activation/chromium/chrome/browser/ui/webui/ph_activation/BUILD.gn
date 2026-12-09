@@ -15,8 +15,10 @@ source_set("ph_activation") {
   deps = [
     "//base",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/search_engines",
     "//components/ph_activation",
     "//components/ph_activation:resources",
+    "//components/search_engines",
     "//components/download/public/common:public",
     "//extensions/browser",
     "//net",

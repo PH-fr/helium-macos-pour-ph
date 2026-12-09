@@ -20,6 +20,7 @@ PH_PATCHES = (
     "custom/storage.patch",
     "custom/downloads.patch",
     "custom/sidebar.patch",
+    "custom/home-url.patch",
 )
 HEADER = re.compile(
     rb"^--- (?:a/([^\t\r\n ]+)|/dev/null)[^\r\n]*\r?\n"

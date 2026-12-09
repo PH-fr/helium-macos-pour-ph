@@ -202,7 +202,7 @@ TEST_F(ActivationServiceTest, UsesPharmacySidebarCacheAndQueuesCatalog) {
     service.FetchAppCatalog(catalog.GetCallback());
     ASSERT_TRUE(Respond(
         kSidebar, net::HTTP_OK,
-        R"({"pharmacy_id":"1","services":[{"id":"home","name":"Accueil","url":"ph://ph-home/"}],"apps":[]})", {}, {}, "2"));
+        R"({"pharmacy_id":"1","services":[{"id":"home","name":"Accueil","url":"ph://ph-home/"}],"apps":[]})", {}, {}, "3"));
     ASSERT_TRUE(Respond(
         kCatalog, net::HTTP_OK,
         R"({"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite","category_id":"productivity","collection_id":"office","icon_filename":null,"icon_url":null}],"categories":[{"id":"productivity","name":"Productivite"}],"collections":[{"id":"office","name":"Office"}]})", {}, {}, "3"));
@@ -228,7 +228,7 @@ TEST_F(ActivationServiceTest, UsesPharmacySidebarCacheAndQueuesCatalog) {
     service.UpdateSidebarApp("agenda", true, added.GetCallback());
     ASSERT_TRUE(Respond(
         "/api/v2/browser/devices/sidebar/apps", net::HTTP_OK,
-        R"({"pharmacy_id":"1","services":[],"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite"}]})", {}, {}, "2"));
+        R"({"pharmacy_id":"1","services":[],"apps":[{"id":"agenda","name":"Agenda","url":"https://calendar.example/","category":"Productivite"}]})", {}, {}, "3"));
     EXPECT_TRUE(added.Get().has_value());
     EXPECT_EQ(service.sidebar().FindList("apps")->size(), 1u);
   }

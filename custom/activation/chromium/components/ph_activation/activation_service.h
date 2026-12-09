@@ -34,7 +34,9 @@ namespace ph_activation {
 inline constexpr char kHost[] = "activation";
 inline constexpr char kUrl[] = "chrome://activation/";
 inline constexpr char kHomeHost[] = "ph-home";
+inline constexpr char kHomeAliasHost[] = "home";
 inline constexpr char kHomeUrl[] = "chrome://ph-home/";
+inline constexpr char kNavigationHeader[] = "X-Ph-Navigation";
 
 struct Configuration;
 
@@ -59,6 +61,7 @@ class ActivationService {
 
   static void RegisterPrefs(PrefRegistrySimple* registry);
   static ActivationService* Get();
+  static const std::string& BrowserRunId();
   static void Initialize(PrefService* prefs,
                          scoped_refptr<network::SharedURLLoaderFactory> factory,
                          base::RepeatingClosure on_revoked,
@@ -82,6 +85,10 @@ class ActivationService {
       base::OnceCallback<void(std::optional<HomeAuthorization>)>;
   void AuthorizeHomeRequest(std::string method, std::string path,
                             HomeAuthorizationReply reply);
+  void AuthorizePartnerNavigation(const GURL& url,
+                                  HomeAuthorizationReply reply);
+  void UpdatePartnerLease(std::string lease, bool close,
+                          base::OnceCallback<void(bool)> reply);
   bool IsHomeAuthorizationCurrent(const HomeAuthorization& authorization) const;
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
@@ -143,6 +150,11 @@ class ActivationService {
     base::TimeDelta retry_after;
   };
   using Reply = base::OnceCallback<void(Response)>;
+
+  void AuthorizePartnerRequest(std::string method, const GURL& url,
+                               std::string nonce,
+                               HomeAuthorizationReply reply);
+  bool IsPartnerAuthorizationCurrent(const HomeAuthorization& authorization) const;
 
   void Save(Identity identity, base::OnceClosure done = {});
   void Finish(std::string error = {});

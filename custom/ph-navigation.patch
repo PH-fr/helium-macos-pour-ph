@@ -1,0 +1,281 @@
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -56,6 +56,25 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include <set>
++
++#include "base/scoped_observation.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/ph_activation/activation_service.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/back_forward_cache.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/storage_partition.h"
++#include "net/http/http_response_headers.h"
++#include "ui/base/idle/idle.h"
++#endif
+ #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
+ #include "chrome/browser/accessibility/caption_settings_dialog.h"
+ #include "chrome/browser/accessibility/page_colors_controller.h"
+@@ -5789,9 +5808,252 @@
+   }
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++namespace {
++
++class PhPartnerSession : public BrowserCollectionObserver {
++ public:
++  static PhPartnerSession& Get() {
++    static base::NoDestructor<PhPartnerSession> session;
++    return *session;
++  }
++
++  void Start(Profile* profile, std::string lease, const GURL& origin) {
++    if (lease.size() != 43 || !std::ranges::all_of(lease, [](char c) {
++          return base::IsAsciiAlphaNumeric(c) || c == '-' || c == '_';
++        })) {
++      return;
++    }
++    if (profile_ && profile_.get() != profile) {
++      Lock(lease_);
++    }
++    profile_ = profile->GetWeakPtr();
++    origins_.insert(origin);
++    lease_ = std::move(lease);
++    started_ = base::TimeTicks::Now();
++    next_ping_ = started_ + base::Seconds(15);
++    if (auto* browsers = GlobalBrowserCollection::GetInstance();
++        browsers && !observation_.IsObserving()) {
++      observation_.Observe(browsers);
++    }
++    timer_.Start(FROM_HERE, base::Seconds(1), this, &PhPartnerSession::Tick);
++  }
++
++  void AddOrigin(Profile* profile, const GURL& origin) {
++    if (!lease_.empty() && profile_.get() == profile && origin.SchemeIs("https")) {
++      origins_.insert(url::Origin::Create(origin).GetURL());
++    }
++  }
++
++  void RequestLock(Profile* profile) {
++    if (profile_.get() == profile) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&PhPartnerSession::Lock,
++                                    base::Unretained(this), lease_));
++    }
++  }
++
++  void OnBrowserClosed(BrowserWindowInterface* closing) override {
++    if (profile_.get() == closing->GetProfile() && !HasWorkWindow(closing)) {
++      RequestLock(closing->GetProfile());
++    }
++  }
++
++ private:
++  bool HasWorkWindow(BrowserWindowInterface* closing = nullptr) {
++    auto* browsers = GlobalBrowserCollection::GetInstance();
++    bool active = false;
++    if (browsers && profile_) {
++      browsers->ForEach([&](BrowserWindowInterface* browser) {
++        active = browser != closing && browser->GetProfile() == profile_.get() &&
++                 !browser->IsDeleteScheduled() &&
++                 browser->GetType() == BrowserWindowInterface::TYPE_NORMAL;
++        return !active;
++      });
++    }
++    return active;
++  }
++
++  void Tick() {
++    const auto now = base::TimeTicks::Now();
++    auto* service = ph_activation::ActivationService::Get();
++    if (!service || !HasWorkWindow() || ui::CheckIdleStateIsLocked() ||
++        ui::CalculateIdleTime() >= 600 || now - started_ >= base::Hours(8)) {
++      Lock(lease_);
++      return;
++    }
++    if (now >= next_ping_) {
++      next_ping_ = now + base::Seconds(15);
++      service->UpdatePartnerLease(lease_, false, base::BindOnce(
++          [](PhPartnerSession* session, std::string lease, bool active) {
++            if (!active) {
++              session->Lock(lease);
++            }
++          }, base::Unretained(this), lease_));
++    }
++  }
++
++  void Lock(const std::string& lease) {
++    if (lease_.empty() || lease != lease_) {
++      return;
++    }
++    timer_.Stop();
++    if (auto* service = ph_activation::ActivationService::Get()) {
++      service->UpdatePartnerLease(lease_, true, base::DoNothing());
++    }
++    lease_.clear();
++    auto profile = std::move(profile_);
++    auto origins = std::exchange(origins_, {});
++    if (!profile) {
++      return;
++    }
++    auto* partition = profile->GetDefaultStoragePartition();
++    for (const auto& origin : origins) {
++      partition->ClearDataForOrigin(content::StoragePartition::REMOVE_DATA_MASK_ALL,
++                                    origin, base::DoNothing());
++    }
++    auto* browsers = GlobalBrowserCollection::GetInstance();
++    if (!browsers) {
++      return;
++    }
++    auto is_personal = [&](const GURL& url) {
++      return origins.contains(url::Origin::Create(url).GetURL()) ||
++             url == GURL(ph_activation::kHomeUrl);
++    };
++    browsers->ForEach([&](BrowserWindowInterface* browser) {
++      auto* tabs = browser->GetTabStripModel();
++      if (browser->GetProfile() != profile.get() || !tabs || browser->IsDeleteScheduled()) {
++        return true;
++      }
++      for (int i = tabs->count() - 1; i >= 0; --i) {
++        auto* contents = tabs->GetWebContentsAt(i);
++        auto& controller = contents->GetController();
++        controller.GetBackForwardCache().Flush();
++        if (is_personal(contents->GetLastCommittedURL()) || is_personal(contents->GetVisibleURL())) {
++          auto replacement = content::WebContents::Create(content::WebContents::CreateParams(profile.get()));
++          auto* next = replacement.get();
++          tabs->DiscardWebContents(contents, std::move(replacement));
++          next->GetController().LoadURLWithParams(
++              content::NavigationController::LoadURLParams(GURL(ph_activation::kHomeUrl)));
++        }
++      }
++      return true;
++    });
++  }
++
++  base::WeakPtr<Profile> profile_;
++  std::set<GURL> origins_;
++  std::string lease_;
++  base::TimeTicks started_;
++  base::TimeTicks next_ping_;
++  base::RepeatingTimer timer_;
++  base::ScopedObservation<BrowserCollection, BrowserCollectionObserver>
++      observation_{this};
++};
++
++// Keep the shell hint and the installation proof on ph.fr main-frame requests.
++class PhNavigationThrottle : public content::NavigationThrottle {
++ public:
++  using NavigationThrottle::NavigationThrottle;
++
++  const char* GetNameForLogging() override { return "PhNavigationThrottle"; }
++
++  ThrottleCheckResult WillStartRequest() override { return Prepare(false); }
++
++  ThrottleCheckResult WillRedirectRequest() override {
++    auto* navigation = navigation_handle();
++    const auto& chain = navigation->GetRedirectChain();
++    const auto* service = ph_activation::ActivationService::Get();
++    const GURL origin = service ? service->GetHomeOrigin() : GURL();
++    const auto* headers = navigation->GetResponseHeaders();
++    if (headers && origin.SchemeIs("https") && chain.size() >= 2 &&
++        url::Origin::Create(origin).IsSameOriginWith(chain[chain.size() - 2])) {
++      auto* profile = Profile::FromBrowserContext(
++          navigation->GetWebContents()->GetBrowserContext());
++      const auto path = chain[chain.size() - 2].path();
++      auto& session = PhPartnerSession::Get();
++      if ((path == "/deconnexion" || path == "/accueil/profil" ||
++           path == "/sso/poste/verrouiller") &&
++          headers->HasHeaderValue("X-Ph-Partner-Lock", "1")) {
++        session.RequestLock(profile);
++      } else if (path.starts_with("/sso/continuer/")) {
++        if (auto lease = headers->GetNormalizedHeader("X-Ph-Partner-Lease")) {
++          session.Start(profile, *lease, origin);
++        }
++        if (auto personal = headers->GetNormalizedHeader("X-Ph-Partner-Personal-Origin")) {
++          const GURL site(*personal);
++          if (site.is_valid() && url::Origin::Create(site).IsSameOriginWith(navigation->GetURL())) {
++            session.AddOrigin(profile, site);
++          }
++        }
++      }
++    }
++    return Prepare(true);
++  }
++
++ private:
++  ThrottleCheckResult Prepare(bool redirect) {
++    auto* navigation = navigation_handle();
++    if (redirect) {
++      navigation->RemoveRequestHeader(ph_activation::kNavigationHeader);
++      if (sent_proof_) {
++        navigation->RemoveRequestHeader("Authorization");
++        navigation->RemoveRequestHeader("DPoP");
++        sent_proof_ = false;
++      }
++    }
++    auto* service = ph_activation::ActivationService::Get();
++    const GURL origin = service ? service->GetHomeOrigin() : GURL();
++    if (!origin.is_valid() || !url::Origin::Create(origin).IsSameOriginWith(navigation->GetURL())) {
++      return PROCEED;
++    }
++    navigation->SetRequestHeader(ph_activation::kNavigationHeader,
++                                 ph_activation::ActivationService::BrowserRunId());
++    if (navigation->IsPost() || navigation->GetURL().path() != "/sso/poste/liaison") {
++      return PROCEED;
++    }
++    service->AuthorizePartnerNavigation(navigation->GetURL(), base::BindOnce(
++        [](base::WeakPtr<PhNavigationThrottle> throttle,
++           std::optional<ph_activation::ActivationService::HomeAuthorization> auth) {
++          if (!throttle) {
++            return;
++          }
++          if (auth) {
++            throttle->navigation_handle()->SetRequestHeader("Authorization", "DPoP " + auth->token);
++            throttle->navigation_handle()->SetRequestHeader("DPoP", auth->proof);
++            throttle->sent_proof_ = true;
++          }
++          throttle->Resume();
++        }, weak_.GetWeakPtr()));
++    return DEFER;
++  }
++
++  bool sent_proof_ = false;
++  base::WeakPtrFactory<PhNavigationThrottle> weak_{this};
++};
++
++}  // namespace
++#endif  // BUILDFLAG(IS_MAC)
++
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++#if BUILDFLAG(IS_MAC)
++  auto& navigation = registry.GetNavigationHandle();
++  auto* contents = navigation.GetWebContents();
++  if (!navigation.IsInPrimaryMainFrame() ||
++      !Profile::FromBrowserContext(contents->GetBrowserContext())
++           ->IsRegularProfile()) {
++    return;
++  }
++  // New tabs can navigate before insertion in the tab strip. Their TabModel
++  // already knows the destination browser window.
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  const auto* browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
++  if (browser && browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++    registry.AddThrottle(std::make_unique<PhNavigationThrottle>(registry));
++  }
++#endif
+ }
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(

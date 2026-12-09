@@ -51,6 +51,8 @@ class PhSidebarView : public views::AccessiblePaneView,
   const raw_ptr<views::View> catalog_;
   const base::RepeatingCallback<void(bool)> dim_tab_strips_;
   std::unique_ptr<PhAppIconLoader> icons_;
+  raw_ptr<views::Button> home_ = nullptr;
+  raw_ptr<views::Button> protection_ = nullptr;
   raw_ptr<views::View> services_ = nullptr;
   raw_ptr<views::View> apps_ = nullptr;
   raw_ptr<views::Button> add_ = nullptr;

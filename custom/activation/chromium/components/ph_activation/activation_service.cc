@@ -20,6 +20,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "base/uuid.h"
 #include "base/version_info/version_info.h"
@@ -38,6 +39,7 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
 
 namespace ph_activation {
@@ -100,6 +102,33 @@ constexpr net::NetworkTrafficAnnotationTag kReputationTraffic =
         cookies_allowed: NO
         setting: "Only regular profiles of browsers activated by their pharmacy consult the service."
         policy_exception_justification: "This feature is specific to the ph Browser distribution."
+      })");
+
+constexpr char kPartnerBindingPath[] = "/sso/poste/liaison";
+constexpr char kPartnerLeasePath[] = "/sso/poste/bail";
+
+bool ValidPartnerNonce(std::string_view nonce) {
+  return nonce.size() == 43 && std::ranges::all_of(nonce, [](char c) {
+    return base::IsAsciiAlphaNumeric(c) || c == '-' || c == '_';
+  });
+}
+
+constexpr net::NetworkTrafficAnnotationTag kPartnerTraffic =
+    net::DefineNetworkTrafficAnnotation("ph_partner_session_lease", R"(
+      semantics {
+        sender: "ph Browser partner sign-in"
+        description: "Renews or closes the signed-in employee session on ph.fr."
+        trigger: "A user completes ph.fr passkey authentication on an enrolled workstation."
+        data: "The installation access token, signed proof and opaque session lease."
+        destination: WEBSITE
+        internal { contacts { email: "contact@ph.fr" } }
+        user_data { type: OTHER }
+        last_reviewed: "2026-12-09"
+      }
+      policy {
+        cookies_allowed: NO
+        setting: "Available for a nominative session on an enrolled ph Browser."
+        policy_exception_justification: "The session is specific to ph Browser."
       })");
 
 class ReputationLookup {
@@ -260,7 +289,7 @@ bool SidebarEntries(const base::ListValue* entries,
     const size_t plain_size = services ? 3u : 4u;
     if (taxonomy ? entry->size() != plain_size + 4
                  : entry->size() != plain_size &&
-                       (services || entry->size() != plain_size + 2)) {
+                       entry->size() != plain_size + 2) {
       return false;
     }
     if (entry->size() > plain_size &&
@@ -471,6 +500,12 @@ void ActivationService::RegisterPrefs(PrefRegistrySimple* registry) {
 
 ActivationService* ActivationService::Get() { return Instance().get(); }
 
+const std::string& ActivationService::BrowserRunId() {
+  static const base::NoDestructor<std::string> id(
+      base::HexEncodeLower(base::RandBytesAsString(16)));
+  return *id;
+}
+
 void ActivationService::Initialize(
     PrefService* prefs, scoped_refptr<network::SharedURLLoaderFactory> factory,
     base::RepeatingClosure on_revoked, base::FilePath configuration_path) {
@@ -623,10 +658,14 @@ bool ActivationService::IsHomeAuthorizationCurrent(const HomeAuthorization& auth
 void ActivationService::AuthorizeHomeRequest(std::string method, std::string path,
                                              HomeAuthorizationReply reply) {
   std::string_view suffix(path);
+  const bool acknowledgment = method == "POST" && suffix.starts_with("/annonces/");
   bool allowed = (method == "GET" && path.empty()) ||
                  (method == "PUT" && path == "/note") ||
                  (method == "POST" && path == "/taches");
-  if (method == "GET" && suffix.starts_with("/meteo/")) {
+  if (acknowledgment) {
+    suffix.remove_prefix(sizeof("/annonces/") - 1);
+    allowed = ValidId(suffix);
+  } else if (method == "GET" && suffix.starts_with("/meteo/")) {
     suffix.remove_prefix(sizeof("/meteo/") - 1);
     allowed = !suffix.empty() && suffix.size() <= 64 &&
               base::IsAsciiAlphaNumeric(suffix.front()) &&
@@ -645,9 +684,12 @@ void ActivationService::AuthorizeHomeRequest(std::string method, std::string pat
     std::move(reply).Run(std::nullopt);
     return;
   }
-  HomeAuthorization authorization{
-      origin.Resolve((demo_ ? "/accueil/donnees-demo" : "/accueil/donnees") + path),
-      token_, {}, configuration_->version};
+  const auto endpoint = acknowledgment
+      ? std::string(demo_ ? "/api/demo/v2/browser" : "/api/v2/browser") +
+            "/devices/announcements/" + std::string(suffix) + "/acknowledge"
+      : (demo_ ? "/accueil/donnees-demo" : "/accueil/donnees") + path;
+  HomeAuthorization authorization{origin.Resolve(endpoint), token_, {},
+                                  configuration_->version};
   if (!IsHomeAuthorizationCurrent(authorization)) {
     std::move(reply).Run(std::nullopt);
     return;
@@ -667,6 +709,84 @@ void ActivationService::AuthorizeHomeRequest(std::string method, std::string pat
         authorization.proof = std::move(*proof);
         std::move(reply).Run(std::move(authorization));
       }, weak_.GetWeakPtr(), std::move(authorization), std::move(reply)));
+}
+
+void ActivationService::AuthorizePartnerNavigation(
+    const GURL& url, HomeAuthorizationReply reply) {
+  reply = base::BindPostTaskToCurrentDefault(std::move(reply));
+  std::string nonce;
+  if (url.path() != kPartnerBindingPath ||
+      !net::GetValueForKeyInQuery(url, "nonce", &nonce)) {
+    std::move(reply).Run(std::nullopt);
+    return;
+  }
+  AuthorizePartnerRequest("GET", url, std::move(nonce), std::move(reply));
+}
+
+bool ActivationService::IsPartnerAuthorizationCurrent(
+    const HomeAuthorization& authorization) const {
+  return identity_ == Identity::kActivated && !demo_ && factory_ &&
+         !authorization.token.empty() && token_ == authorization.token &&
+         base::TimeTicks::Now() < token_expires_;
+}
+
+void ActivationService::AuthorizePartnerRequest(
+    std::string method, const GURL& url, std::string nonce,
+    HomeAuthorizationReply reply) {
+  const GURL origin = GetHomeOrigin();
+  HomeAuthorization authorization{origin.Resolve(url.path()), token_, {}, 0};
+  if (!origin.SchemeIs(url::kHttpsScheme) || url.has_username() ||
+      url.has_password() || !url::Origin::Create(origin).IsSameOriginWith(url) ||
+      !ValidPartnerNonce(nonce) || !IsPartnerAuthorizationCurrent(authorization)) {
+    std::move(reply).Run(std::nullopt);
+    return;
+  }
+  auto sign = base::BindOnce(sign_proof_, id_, key_label_, method,
+                             authorization.url.spec(), std::move(nonce), token_);
+  key_tasks_->PostTaskAndReplyWithResult(
+      FROM_HERE, std::move(sign),
+      base::BindOnce([](base::WeakPtr<ActivationService> service,
+                        HomeAuthorization authorization,
+                        HomeAuthorizationReply reply,
+                        std::optional<std::string> proof) {
+        if (!service || !proof || !service->IsPartnerAuthorizationCurrent(authorization)) {
+          std::move(reply).Run(std::nullopt);
+          return;
+        }
+        authorization.proof = std::move(*proof);
+        std::move(reply).Run(std::move(authorization));
+      }, weak_.GetWeakPtr(), std::move(authorization), std::move(reply)));
+}
+
+void ActivationService::UpdatePartnerLease(
+    std::string lease, bool close, base::OnceCallback<void(bool)> reply) {
+  const std::string method = close ? "DELETE" : "PUT";
+  AuthorizePartnerRequest(
+      method, GetHomeOrigin().Resolve(kPartnerLeasePath), std::move(lease),
+      base::BindOnce([](base::WeakPtr<ActivationService> service, std::string method,
+                        base::OnceCallback<void(bool)> reply,
+                        std::optional<HomeAuthorization> authorization) {
+        if (!service || !authorization) {
+          std::move(reply).Run(false);
+          return;
+        }
+        auto request = std::make_unique<network::ResourceRequest>();
+        request->url = authorization->url;
+        request->method = std::move(method);
+        request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+        request->redirect_mode = network::mojom::RedirectMode::kError;
+        request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_BYPASS_CACHE;
+        request->headers.SetHeader("Authorization", "DPoP " + authorization->token);
+        request->headers.SetHeader("DPoP", authorization->proof);
+        auto loader = network::SimpleURLLoader::Create(std::move(request), kPartnerTraffic);
+        loader->SetTimeoutDuration(base::Seconds(5));
+        auto* raw = loader.get();
+        raw->DownloadHeadersOnly(service->factory_.get(), base::BindOnce(
+            [](std::unique_ptr<network::SimpleURLLoader>, base::OnceCallback<void(bool)> reply,
+               scoped_refptr<net::HttpResponseHeaders> headers) {
+              std::move(reply).Run(headers && headers->response_code() == 204);
+            }, std::move(loader), std::move(reply)));
+      }, weak_.GetWeakPtr(), method, std::move(reply)));
 }
 
 base::DictValue ActivationService::GetHomeState() const {
@@ -1517,10 +1637,12 @@ void ActivationService::Send(Endpoint endpoint, std::string body,
   if (endpoint == Endpoint::kAppCatalog) {
     request->headers.SetHeader("X-Ph-App-Catalog", "3");
   } else if (sidebar) {
-    request->headers.SetHeader("X-Ph-App-Catalog", "2");
+    request->headers.SetHeader("X-Ph-App-Catalog", "3");
   }
   if (endpoint == Endpoint::kConfiguration) {
     request->headers.SetHeader("X-Ph-Portal-Schema", "2");
+    request->headers.SetHeader("X-Ph-Portal-Features",
+                               "announcement-readings, shared-widgets");
   }
   if (endpoint == Endpoint::kConfiguration && configuration_ &&
       configuration_->expires > base::Time::Now()) {

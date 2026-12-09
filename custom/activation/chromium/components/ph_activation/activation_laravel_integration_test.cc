@@ -1,6 +1,7 @@
 // ph Browser customization.
 #include "components/ph_activation/activation_service.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <memory>
@@ -106,6 +107,7 @@ class NativeLaravelIntegration : public testing::Test {
             .Set("authorization", request.headers.GetHeader("Authorization").value_or(""))
             .Set("etag", request.headers.GetHeader("If-None-Match").value_or(""))
             .Set("portal_schema", request.headers.GetHeader("X-Ph-Portal-Schema").value_or(""))
+            .Set("portal_features", request.headers.GetHeader("X-Ph-Portal-Features").value_or(""))
             .Set("app_catalog", request.headers.GetHeader("X-Ph-App-Catalog").value_or("")));
     ASSERT_TRUE(response);
     const auto status = response->FindInt("status");
@@ -216,8 +218,9 @@ TEST_F(NativeLaravelIntegration, EnrollmentSignedConfigurationOfflineAndRevocati
   const auto* pages = dashboard->FindList("pages");
   ASSERT_TRUE(pages && pages->size() == 1u);
   const auto* items = (*pages)[0].GetDict().FindList("items");
-  ASSERT_TRUE(items && items->size() == 1u);
-  const auto& clock = (*items)[0].GetDict();
+  ASSERT_TRUE(items && items->size() == 2u);
+  EXPECT_EQ(*(*items)[0].GetDict().FindString("type"), "announcement");
+  const auto& clock = (*items)[1].GetDict();
   EXPECT_EQ(*clock.FindString("type"), "clock");
   ASSERT_TRUE(clock.FindDict("settings"));
   EXPECT_EQ(*clock.FindDict("settings")->FindString("timezone"), "America/Toronto");
@@ -225,6 +228,29 @@ TEST_F(NativeLaravelIntegration, EnrollmentSignedConfigurationOfflineAndRevocati
   service_->AuthorizeHomeRequest("GET", "", home.GetCallback());
   ASSERT_TRUE(home.Get());
   EXPECT_EQ(home.Get()->url.path(), "/accueil/donnees");
+  const auto* notices = dashboard->FindList("announcements");
+  ASSERT_TRUE(notices && notices->size() == 1u);
+  const auto* notice_id = notices->front().GetDict().FindString("id");
+  ASSERT_TRUE(notice_id);
+  EXPECT_EQ(notices->front().GetDict().FindInt("revision"), 1);
+  base::test::TestFuture<std::optional<ActivationService::HomeAuthorization>> reading;
+  service_->AuthorizeHomeRequest("POST", "/annonces/" + *notice_id,
+                                 reading.GetCallback());
+  ASSERT_TRUE(reading.Get());
+  EXPECT_EQ(reading.Get()->url.path(),
+            "/api/v2/browser/devices/announcements/" + *notice_id +
+                "/acknowledge");
+  const auto confirmation = bridge_->Send(
+      base::DictValue().Set("url", reading.Get()->url.spec())
+          .Set("method", "POST")
+          .Set("body", "{\"revision\":1}")
+          .Set("dpop", reading.Get()->proof)
+          .Set("authorization", "DPoP " + reading.Get()->token)
+          .Set("etag", ""));
+  ASSERT_TRUE(confirmation);
+  EXPECT_EQ(confirmation->FindInt("status"), 200);
+  ASSERT_TRUE(confirmation->FindString("body"));
+  EXPECT_EQ(*confirmation->FindString("body"), "{\"confirmed\":true}");
   base::test::TestFuture<std::optional<ActivationService::HomeAuthorization>> forbidden;
   service_->AuthorizeHomeRequest("GET", "/meteo/../note", forbidden.GetCallback());
   EXPECT_FALSE(forbidden.Get());
@@ -237,13 +263,26 @@ TEST_F(NativeLaravelIntegration, EnrollmentSignedConfigurationOfflineAndRevocati
   service_->FetchAppCatalog(catalog.GetCallback());
   ASSERT_NO_FATAL_FAILURE(Reply("devices/app-catalog", 200));
   ASSERT_TRUE(catalog.Get());
-  ASSERT_EQ(catalog.Get()->FindList("apps")->size(), 4u);
-  ASSERT_EQ(catalog.Get()->FindList("categories")->size(), 1u);
-  ASSERT_EQ(catalog.Get()->FindList("collections")->size(), 1u);
-  const auto& acrobat = catalog.Get()->FindList("apps")->front().GetDict();
-  EXPECT_EQ(*acrobat.FindString("id"), "acrobat");
-  EXPECT_EQ(*acrobat.FindString("category_id"), "productivity");
-  EXPECT_EQ(*acrobat.FindString("collection_id"), "adobe");
+  const auto& apps = *catalog.Get()->FindList("apps");
+  const auto& categories = *catalog.Get()->FindList("categories");
+  ASSERT_FALSE(categories.empty());
+  EXPECT_EQ(*categories.front().GetDict().FindString("id"), "productivity");
+  for (const auto& app : apps) {
+    EXPECT_NE(*app.GetDict().FindString("id"), "spotify");
+  }
+  for (const auto& category : categories) {
+    EXPECT_NE(*category.GetDict().FindString("id"), "musique");
+  }
+  const auto& collections = *catalog.Get()->FindList("collections");
+  EXPECT_TRUE(std::ranges::any_of(collections, [](const auto& collection) {
+    return *collection.GetDict().FindString("id") == "partenaires-sagitta";
+  }));
+  const auto acrobat = std::ranges::find_if(apps, [](const auto& app) {
+    return *app.GetDict().FindString("id") == "acrobat";
+  });
+  ASSERT_NE(acrobat, apps.end());
+  EXPECT_EQ(*acrobat->GetDict().FindString("category_id"), "productivity");
+  EXPECT_EQ(*acrobat->GetDict().FindString("collection_id"), "adobe");
   base::test::TestFuture<std::optional<base::DictValue>> selected;
   service_->UpdateSidebarApp("acrobat", true, selected.GetCallback());
   ASSERT_NO_FATAL_FAILURE(Reply("devices/sidebar/apps", 200));

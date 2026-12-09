@@ -25,5 +25,5 @@ if __name__ == "__main__":
     install(Path(sys.argv[1]), chromium)
     if len(sys.argv) == 4:
         assets = Path(sys.argv[3])
-        for filename in ("home.css", "home.js"):
+        for filename in ("home.css", "home.js", "public-sans.woff2"):
             install_file(assets / filename, chromium / "components/ph_activation/resources" / filename)

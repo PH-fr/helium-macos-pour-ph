@@ -125,8 +125,10 @@ bool CompleteItem(const base::DictValue& item, std::string_view type) {
   constexpr std::string_view kTypes[] = {
       "shortcut-list", "security", "ghostery", "versions", "ph-home",
       "password-vault", "shortcuts", "group-apps", "group-news",
-      "pharmacy-news", "agenda", "clock", "weather", "news",
-      "pharmacy-stats", "support", "notes", "tasks"};
+      "pharmacy-news", "announcement", "agenda", "clock", "weather", "news",
+      "pharmacy-stats", "support", "notes", "tasks", "weather-ephemeris",
+      "access", "day", "office", "professional-watch", "protection", "today",
+      "domains"};
   const auto* settings = item.FindDict("settings");
   const auto* links = item.FindList("links");
   if (item.size() != 10 || !Identifier(Text(item, "icon")) ||
@@ -143,10 +145,12 @@ bool CompleteItem(const base::DictValue& item, std::string_view type) {
     if (type == "clock" && key == "timezone") {
       return Plain(*text, 80);
     }
-    if (type == "weather" && key == "city") {
+    const bool weather =
+        type == "weather" || type == "today" || type == "weather-ephemeris";
+    if (weather && key == "city") {
       return Plain(*text, 280);
     }
-    return type == "weather" && key == "communeCode" && text->size() == 5 &&
+    return weather && key == "communeCode" && text->size() == 5 &&
            Identifier(*text);
   });
 }
@@ -224,7 +228,12 @@ bool Dashboard(const base::DictValue& dict) {
   std::set<std::string_view> notices;
   return std::ranges::all_of(*announcements, [&](const auto& value) {
     const auto* notice = value.GetIfDict();
-    if (!notice || notice->size() != (complete ? 10u : 8u)) {
+    if (!notice) {
+      return false;
+    }
+    const bool has_revision = complete && notice->contains("revision");
+    if (notice->size() != (complete ? 10u : 8u) + (has_revision ? 1u : 0u) ||
+        (has_revision && notice->FindInt("revision").value_or(0) < 1)) {
       return false;
     }
     if (complete) {

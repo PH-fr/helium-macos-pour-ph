@@ -14,7 +14,7 @@ const origin = `http://${address}`
 const profile = join(workspace, 'ph-local')
 const log = join(workspace, 'server.log')
 const homeUrl = 'chrome://ph-home/'
-const isHome = url => /^(?:chrome|ph):\/\/ph-home\/$/.test(url)
+const isHome = url => /^(?:chrome|ph):\/\/(?:home|ph-home)\/$/.test(url)
 
 function php(...args) {
   return execFileSync('php', args, { cwd: project, encoding: 'utf8' }).trim()
@@ -51,7 +51,7 @@ async function openHome(send, usesSimulatedSms) {
   const activationUrl = 'chrome://activation/'
   const page = await until(async () => {
     const tabs = (await send('Target.getTargets')).targetInfos.filter(target => target.type === 'page' && target.url)
-    const relevant = tabs.find(target => /^(?:chrome|ph):\/\/(?:activation|ph-home)\/$/.test(target.url))
+    const relevant = tabs.find(target => isHome(target.url) || /^(?:chrome|ph):\/\/activation\/$/.test(target.url))
       ?? tabs.find(target => target.url.startsWith(`${origin}/`))
     if (relevant || tabs.length === 0) return relevant
     return { ...await send('Target.createTarget', { url: activationUrl }), url: activationUrl }
@@ -173,6 +173,8 @@ try {
 
   try {
     await startLocalServer()
+    const initialized = php('artisan', 'browser:initialize-local-home')
+    if (initialized) console.log(initialized)
   } catch (error) {
     if (!enrolled) throw error
     console.error(error.message)

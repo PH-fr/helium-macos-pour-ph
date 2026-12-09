@@ -12,7 +12,7 @@ La validation enregistre un état de reprise avant l’appel de confirmation. Si
 
 ## Accueil professionnel et cache
 
-Le bouton « Accéder à mon espace » ouvre `ph://ph-home/` (`chrome://ph-home/` en interne). Le démarrage normal d’une installation activée l’utilise à la place de l’onglet de démarrage par défaut. Les URL choisies par l’utilisateur, la restauration de session, les onglets épinglés et la navigation privée suivent le parcours Chromium. « Nouvel onglet » ouvre la page ordinaire.
+Le bouton « Accéder à mon espace » ouvre `ph://ph-home/` (`chrome://ph-home/` en interne). L’adresse `ph://home/` ouvre le même espace. Le démarrage normal d’une installation activée l’utilise à la place de l’onglet de démarrage par défaut. Les URL choisies par l’utilisateur, la restauration de session, les onglets épinglés et la navigation privée suivent le parcours Chromium. « Nouvel onglet » ouvre la page ordinaire.
 
 La synchronisation est amorcée après la première authentification avec présence acceptée, puis environ toutes les cinq minutes, au rythme des heartbeats et avec variation de cadence. Elle récupère la livraison sous DPoP et transmet l’ETag du cache valide. Après erreur, une temporisation exponentielle s’applique et le cache précédent est conservé. Le processus navigateur vérifie le manifeste ancré dans le build, la signature, l’UUID d’installation, les versions, la validité et le schéma déclaratif. Le fichier `ph-configuration.json` se trouve dans le répertoire de données du navigateur. Le processus acquitte après écriture atomique réussie. Il relit et revérifie le fichier au démarrage sans attendre le réseau.
 
