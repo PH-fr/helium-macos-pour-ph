@@ -1,0 +1,81 @@
+name: Depot cache pilot build job
+
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        required: true
+      baseline:
+        type: string
+      prior-machines:
+        type: string
+    secrets:
+      PROD_MACOS_SPARKLE_ED_PUB_KEY:
+        required: false
+      PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64:
+        required: false
+    outputs:
+      fingerprint:
+        value: ${{ jobs.build.outputs.fingerprint }}
+      machine:
+        value: ${{ jobs.build.outputs.machine }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Compile and check browser
+    runs-on: depot-macos-26
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      PILOT_SCENARIO: ${{ inputs.scenario }}
+      PILOT_BASELINE: ${{ inputs.baseline }}
+      PILOT_PRIOR_MACHINES: ${{ inputs.prior-machines }}
+    outputs:
+      fingerprint: ${{ steps.configure.outputs.fingerprint }}
+      machine: ${{ steps.configure.outputs.machine }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-environment
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ph-cache-pilot-resources
+      - name: Verify and unpack prepared inputs
+        run: ./github_unpack_resources.sh
+      - name: Generate the production GN configuration
+        id: configure
+        env:
+          PROD_MACOS_SPARKLE_ED_PUB_KEY: ${{ secrets.PROD_MACOS_SPARKLE_ED_PUB_KEY }}
+          PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64: ${{ secrets.PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64 }}
+        run: bash devutils/depot_cache_pilot.sh configure
+      - name: Compile the release targets
+        timeout-minutes: 325
+        run: bash devutils/depot_cache_pilot.sh compile
+      - name: Check the browser version, ARM64 bundle and existing startup test
+        timeout-minutes: 5
+        run: bash devutils/depot_cache_pilot.sh verify
+      - name: Preserve logs and measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ph-cache-pilot-${{ inputs.scenario }}
+          path: |
+            ${{ runner.temp }}/ph-cache-pilot/
+            github_actions_setup_env_toolchain.log
+            build/src/out/Default/.ninja_log
+            build/src/out/Default/siso_output
+            build/src/out/Default/siso_metrics.json
+            build/src/out/Default/siso_trace.json
+          if-no-files-found: warn
+          retention-days: 14
