@@ -33,8 +33,15 @@ const send = connectBrowserPipe(browser, event => {
 
 async function until(check, label) {
   for (let attempt = 0; attempt < 80; attempt++) {
-    const value = await check()
-    if (value) return value
+    try {
+      const value = await check()
+      if (value) return value
+    } catch (error) {
+      // A new document can briefly have no renderer context after navigation.
+      if (error.message !== 'Cannot find default execution context') {
+        throw new Error(label, { cause: error })
+      }
+    }
     await pause(125)
   }
   throw new Error(label)

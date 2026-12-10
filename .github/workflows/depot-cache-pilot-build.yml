@@ -6,8 +6,12 @@ on:
       scenario:
         type: string
         required: true
-      baseline:
+      reference-run:
         type: string
+        required: true
+      reference-sha:
+        type: string
+        required: true
       prior-machines:
         type: string
     secrets:
@@ -16,13 +20,12 @@ on:
       PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64:
         required: false
     outputs:
-      fingerprint:
-        value: ${{ jobs.build.outputs.fingerprint }}
       machine:
         value: ${{ jobs.build.outputs.machine }}
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -34,10 +37,9 @@ jobs:
         shell: bash
     env:
       PILOT_SCENARIO: ${{ inputs.scenario }}
-      PILOT_BASELINE: ${{ inputs.baseline }}
+      PILOT_REFERENCE_SHA: ${{ inputs.reference-sha }}
       PILOT_PRIOR_MACHINES: ${{ inputs.prior-machines }}
     outputs:
-      fingerprint: ${{ steps.configure.outputs.fingerprint }}
       machine: ${{ steps.configure.outputs.machine }}
     steps:
       - uses: actions/checkout@v4
@@ -50,9 +52,38 @@ jobs:
           node-version: '24'
       - uses: actions/download-artifact@v4
         with:
+          name: ph-cache-pilot-A
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reference-run }}
+          path: ${{ runner.temp }}/ph-cache-reference
+      - name: Verify the recorded reference and freeze build inputs
+        run: |
+          git fetch --no-tags --depth=1 origin "$PILOT_REFERENCE_SHA"
+          git diff --exit-code FETCH_HEAD HEAD -- . \
+            ':(exclude).github/workflows/depot-cache-pilot.yml' \
+            ':(exclude).github/workflows/depot-cache-pilot-build.yml' \
+            ':(exclude)devutils/check_ph_browser.mjs'
+          reference="$RUNNER_TEMP/ph-cache-reference/_temp/ph-cache-pilot"
+          grep -Fxq "$PILOT_REFERENCE_SHA" "$reference/environment.txt"
+          grep -Fxq 'exit_code=0' "$reference/compile.txt"
+          grep -Fxq 'cc_wrapper = ""' "$reference/gn-options.txt"
+          grep -Fxq 'target_cpu = "arm64"' "$reference/gn-options.txt"
+          fingerprint=$(cat "$reference/fingerprint.txt")
+          boot_hash=$(sed -n 's/^boot_hash=//p' "$reference/environment.txt")
+          printf 'PILOT_BASELINE=%s\nPILOT_PRIOR_MACHINES=%s %s\n' \
+            "$fingerprint" "$boot_hash" "$PILOT_PRIOR_MACHINES" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
           name: ph-cache-pilot-resources
-      - name: Verify and unpack prepared inputs
-        run: ./github_unpack_resources.sh
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reference-run }}
+          path: ${{ runner.temp }}/ph-cache-reference-inputs
+      - name: Verify and unpack the exact prepared Chromium sources from A
+        run: |
+          inputs="$RUNNER_TEMP/ph-cache-reference-inputs"
+          (cd "$inputs" && sha256sum -c build_resources_sums.txt)
+          tar -xf "$inputs/build_resources.tar.zst" ./build/src
+          rm "$inputs/build_resources.tar.zst"
       - name: Generate the production GN configuration
         id: configure
         env:

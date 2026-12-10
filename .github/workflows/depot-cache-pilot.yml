@@ -6,130 +6,47 @@ on:
     paths:
       - '.github/workflows/depot-cache-pilot*.yml'
       - 'devutils/depot_cache_pilot.*'
-      - 'custom/**'
+      - 'devutils/check_ph_browser.mjs'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: depot-cache-pilot-macos-arm64
   cancel-in-progress: false
 
-env:
-  PILOT_DASHBOARD_SHA: 511caf0f7d6896dd8b61ee58353ed5d5ee8fe78c
-
+# A compiled successfully in this run. Reuse its exact source artifact and GN
+# fingerprint. The startup harness is rerun against the three resulting bundles.
 jobs:
-  resources:
-    name: Verify Depot and prepare shared inputs
-    if: github.run_attempt == 1
-    runs-on: depot-macos-26
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-          persist-credentials: false
-      - name: Verify remote write and read with a fresh sccache process
-        run: bash devutils/depot_cache_pilot.sh probe
-      - name: Check access to the private ph.fr browser home
-        env:
-          PH_DASHBOARD_READ_TOKEN: ${{ secrets.PH_DASHBOARD_READ_TOKEN }}
-        run: |
-          if [ -z "$PH_DASHBOARD_READ_TOKEN" ]; then
-            echo '::error::Configure PH_DASHBOARD_READ_TOKEN with read access to 7-fr/ph.fr before starting the pilot.'
-            exit 1
-          fi
-      - name: Check out the pinned ph.fr browser home
-        uses: actions/checkout@v4
-        with:
-          repository: 7-fr/ph.fr
-          ref: ${{ env.PILOT_DASHBOARD_SHA }}
-          token: ${{ secrets.PH_DASHBOARD_READ_TOKEN }}
-          path: build/ph-dashboard
-          persist-credentials: false
-      - uses: ./.github/actions/prepare-environment
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Prepare sources, dependencies and ph.fr assets
-        env:
-          PH_DASHBOARD_SOURCE_DIR: ${{ github.workspace }}/build/ph-dashboard
-        run: |
-          npm --prefix "$PH_DASHBOARD_SOURCE_DIR" ci
-          source ./devutils/shared.sh
-          prepare_sources 2>&1 | tee github_actions_retrieve_resources.log
-          rm -rf build/download_cache "$PH_DASHBOARD_SOURCE_DIR"
-          test -z "$(ls -A "$_out_dir")"
-          du -sk "$_src_dir"
-          df -k "$_src_dir"
-      - name: Archive prepared inputs
-        run: ./github_pack_resources.sh | tee -a github_actions_retrieve_resources.log
-      - name: Compile the ph.fr C++ customizations
-        timeout-minutes: 45
-        env:
-          PROD_MACOS_SPARKLE_ED_PUB_KEY: ${{ secrets.PROD_MACOS_SPARKLE_ED_PUB_KEY }}
-          PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64: ${{ secrets.PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64 }}
-        run: |
-          source ./devutils/shared.sh
-          configure_build arm64 ci
-          SISO_PATH="$_siso_path" python3 "$_root_dir/devutils/depot_cache_pilot.py" \
-            preflight "$_root_dir" "$_out_dir" "$_depot_tools_dir/autoninja.py" \
-            2>&1 | tee "$GITHUB_WORKSPACE/github_actions_pilot_preflight.log"
-      - name: Upload prepared inputs for all four jobs
-        uses: actions/upload-artifact@v4
-        with:
-          name: ph-cache-pilot-resources
-          path: upload_build_resources/
-          compression-level: 0
-          retention-days: 7
-      - name: Preserve setup and probe logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ph-cache-pilot-setup-logs
-          path: |
-            github_actions_*.log
-            ${{ runner.temp }}/ph-cache-pilot/
-          if-no-files-found: warn
-          retention-days: 14
-
-  a:
-    name: A · Baseline
-    needs: resources
-    uses: ./.github/workflows/depot-cache-pilot-build.yml
-    with:
-      scenario: A
-    secrets: inherit
-
   b:
     name: B · Cold remote cache
-    needs: a
+    if: github.run_attempt == 1
     uses: ./.github/workflows/depot-cache-pilot-build.yml
     with:
       scenario: B
-      baseline: ${{ needs.a.outputs.fingerprint }}
-      prior-machines: ${{ needs.a.outputs.machine }}
+      reference-run: '48582099565'
+      reference-sha: f59134182c1a5e1e0dbdf9765f2e13188c14444c
     secrets: inherit
 
   c:
     name: C · Warm remote cache
-    needs: [a, b]
+    needs: b
     uses: ./.github/workflows/depot-cache-pilot-build.yml
     with:
       scenario: C
-      baseline: ${{ needs.a.outputs.fingerprint }}
-      prior-machines: ${{ format('{0} {1}', needs.a.outputs.machine, needs.b.outputs.machine) }}
+      reference-run: '48582099565'
+      reference-sha: f59134182c1a5e1e0dbdf9765f2e13188c14444c
+      prior-machines: ${{ needs.b.outputs.machine }}
     secrets: inherit
 
   d:
     name: D · Warm cache with changed ph.fr source
-    needs: [a, b, c]
+    needs: [b, c]
     uses: ./.github/workflows/depot-cache-pilot-build.yml
     with:
       scenario: D
-      baseline: ${{ needs.a.outputs.fingerprint }}
-      prior-machines: ${{ format('{0} {1} {2}', needs.a.outputs.machine, needs.b.outputs.machine, needs.c.outputs.machine) }}
+      reference-run: '48582099565'
+      reference-sha: f59134182c1a5e1e0dbdf9765f2e13188c14444c
+      prior-machines: ${{ format('{0} {1}', needs.b.outputs.machine, needs.c.outputs.machine) }}
     secrets: inherit
