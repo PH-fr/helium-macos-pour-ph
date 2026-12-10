@@ -959,6 +959,20 @@
  }
  
  int TabStripLayoutHelper::GetSlotIndexForExistingTab(int model_index) const {
+--- a/components/sessions/core/live_tab_context.cc
++++ b/components/sessions/core/live_tab_context.cc
+@@ -5,7 +5,11 @@
+ #include "components/sessions/core/live_tab_context.h"
+ 
+ namespace sessions {
+ 
++bool LiveTabContext::IncludeInClosedWindow(int index) const {
++  return true;
++}
++
+ bool LiveTabContext::HasSavedTabGroup(const base::Uuid& saved) const {
+   return false;
+ }
 --- a/components/sessions/core/live_tab_context.h
 +++ b/components/sessions/core/live_tab_context.h
 @@ -47,6 +47,8 @@
@@ -966,7 +980,7 @@
    virtual std::string GetAppName() const = 0;
    virtual std::string GetUserTitle() const = 0;
 +  // Whether closing the window should persist this tab for restoration.
-+  virtual bool IncludeInClosedWindow(int index) const { return true; }
++  virtual bool IncludeInClosedWindow(int index) const;
    virtual LiveTab* GetLiveTabAt(int index) const = 0;
    virtual LiveTab* GetActiveLiveTab() const = 0;
    // Selects a restored tab once batches and splits have been reconstructed.
