@@ -528,8 +528,8 @@ void ActivationService::Initialize(
         data_dir.AppendASCII("ph-demo-configuration.json"), true);
     return;
   }
-  if (BUILDFLAG(PH_ACTIVATION_ENABLE_LOCAL) &&
-      command->HasSwitch("ph-activation-local") && profile == "ph-local" &&
+#if BUILDFLAG(PH_ACTIVATION_ENABLE_LOCAL)
+  if (command->HasSwitch("ph-activation-local") && profile == "ph-local" &&
       data_dir.IsAbsolute() && data_dir == configuration_path.DirName()) {
     auto local_root = command->GetSwitchValueASCII("ph-activation-local-root");
     auto decoded = base::Base64UrlDecode(
@@ -541,6 +541,7 @@ void ActivationService::Initialize(
         std::move(configuration_path), false, true);
     return;
   }
+#endif  // BUILDFLAG(PH_ACTIVATION_ENABLE_LOCAL)
   Instance() = std::make_unique<ActivationService>(
       prefs, std::move(factory), std::move(on_revoked), KeyGenerator(),
       ProofSigner(), std::nullopt, std::move(configuration_path));

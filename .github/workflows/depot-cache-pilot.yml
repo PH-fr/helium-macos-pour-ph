@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/depot-cache-pilot*.yml'
       - 'devutils/depot_cache_pilot.*'
+      - 'custom/**'
 
 permissions:
   contents: read
