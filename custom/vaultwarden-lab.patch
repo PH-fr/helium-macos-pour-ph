@@ -1,6 +1,6 @@
 --- a/chrome/browser/extensions/external_provider_impl.cc
 +++ b/chrome/browser/extensions/external_provider_impl.cc
-@@ -108,6 +108,33 @@
+@@ -108,6 +108,37 @@
  namespace extensions {
  namespace {
  
@@ -27,14 +27,18 @@
 +  }
 +
 + private:
++  ~PhBitwardenLabLoader() override;
++
 +  const base::FilePath directory_;
 +};
++
++PhBitwardenLabLoader::~PhBitwardenLabLoader() = default;
 +#endif  // BUILDFLAG(IS_MAC)
 +
  using ::base::i18n::LanguageTag;
  using ::base::i18n::LanguageTagConverter;
  
-@@ -972,6 +999,22 @@
+@@ -972,6 +1003,22 @@
        Extension::FROM_WEBSTORE | Extension::WAS_INSTALLED_BY_DEFAULT));
  #endif
  

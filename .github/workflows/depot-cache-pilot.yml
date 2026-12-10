@@ -66,15 +66,17 @@ jobs:
           df -k "$_src_dir"
       - name: Archive prepared inputs
         run: ./github_pack_resources.sh | tee -a github_actions_retrieve_resources.log
-      - name: Compile the session restore regression target
-        timeout-minutes: 10
+      - name: Compile the session restore and extension regression targets
+        timeout-minutes: 20
         env:
           PROD_MACOS_SPARKLE_ED_PUB_KEY: ${{ secrets.PROD_MACOS_SPARKLE_ED_PUB_KEY }}
           PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64: ${{ secrets.PROD_MACOS_SPECIAL_ENTITLEMENTS_PROFILE_B64 }}
         run: |
           source ./devutils/shared.sh
           configure_build arm64 ci
-          SISO_PATH="$_siso_path" python3 "$_depot_tools_dir/autoninja.py" -C "$_out_dir"             obj/components/sessions/shared/live_tab_context.o 2>&1 | tee "$GITHUB_WORKSPACE/github_actions_pilot_preflight.log"
+          SISO_PATH="$_siso_path" python3 "$_depot_tools_dir/autoninja.py" -C "$_out_dir"             obj/components/sessions/shared/live_tab_context.o \
+            obj/chrome/browser/extensions/extensions/external_provider_impl.o \
+            2>&1 | tee "$GITHUB_WORKSPACE/github_actions_pilot_preflight.log"
       - name: Upload prepared inputs for all four jobs
         uses: actions/upload-artifact@v4
         with:
