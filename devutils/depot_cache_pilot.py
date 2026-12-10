@@ -4,6 +4,8 @@ import difflib
 import json
 import mmap
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,6 +72,31 @@ def check_marker(scenario, path, text):
         sys.exit(f"Unexpected native resource alias in scenario {scenario}.")
 
 
+def check_custom_sources(root, out, autoninja):
+    custom = Path(root) / "custom"
+    overlay = custom / "activation/chromium"
+    source_pattern = re.compile(r"^\+\+\+ b/(\S+\.(?:cc|mm))$", re.MULTILINE)
+    sources = {path for patch in custom.rglob("*.patch") for path in source_pattern.findall(patch.read_text())}
+    sources.update(
+        path.relative_to(overlay).as_posix()
+        for path in overlay.rglob("*")
+        if path.suffix in (".cc", ".mm")
+    )
+    sources = {path for path in sources if not re.search(r"(?:_test|_unittest|_browsertest|run_all_unittests)\.cc$", path)}
+
+    edge = re.compile(r"^build (obj/\S+\.o): (?:cxx|objcxx) \.\./\.\./(\S+)", re.MULTILINE)
+    targets = {
+        output
+        for manifest in (Path(out) / "obj").rglob("*.ninja")
+        for output, path in edge.findall(manifest.read_text(encoding="utf-8", errors="surrogateescape"))
+        if path in sources
+    }
+    if not targets:
+        sys.exit("No ph.fr object targets were found in the generated build graph.")
+    print(f"Checking {len(targets)} generated object targets for the ph.fr customizations.", flush=True)
+    sys.exit(subprocess.call([sys.executable, autoninja, "-C", out, "-k", "0", *sorted(targets)]))
+
+
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
-    {"redact": redact, "stats": report_stats, "edit": edit_source, "marker": check_marker}[command](*args)
+    {"redact": redact, "stats": report_stats, "edit": edit_source, "marker": check_marker, "preflight": check_custom_sources}[command](*args)

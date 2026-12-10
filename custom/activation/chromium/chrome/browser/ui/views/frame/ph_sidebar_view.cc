@@ -755,7 +755,7 @@ class RailGroup : public views::View, public ui::SimpleMenuModel::Delegate {
 
   void UpdateOverflowSelection() {
     const bool active = std::ranges::any_of(
-        entries_ | std::views::drop(visible_entries()),
+        std::views::drop(entries_, visible_entries()),
         [&](const auto& entry) { return entry.first == selected_; });
     overflow_->SetBgColorOverrideDeprecated(active ? kRailSelection
                                                    : SK_ColorTRANSPARENT);
