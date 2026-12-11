@@ -64,7 +64,7 @@
  #if BUILDFLAG(IS_WIN)
  #include "chrome/browser/extensions/external_registry_loader_win.h"
  #endif
-@@ -126,6 +131,24 @@
+@@ -126,6 +131,29 @@
  }
  
  #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -84,12 +84,17 @@
 +    prefs.Set(ph_ghostery::kId, std::move(extension));
 +    LoadFinished(std::move(prefs));
 +  }
++
++ private:
++  ~PhGhosteryLabLoader() override;
 +};
++
++PhGhosteryLabLoader::~PhGhosteryLabLoader() = default;
 +#endif  // BUILDFLAG(IS_MAC)
  
  }  // namespace
  
-@@ -882,6 +905,19 @@
+@@ -882,6 +910,19 @@
  
  #endif  // BUILDFLAG(IS_CHROMEOS)
    if (!profile->GetPrefs()->GetBoolean(pref_names::kBlockExternalExtensions)) {
