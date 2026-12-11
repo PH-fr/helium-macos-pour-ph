@@ -51,7 +51,7 @@ constexpr auto kHomeTraffic = net::DefineNetworkTrafficAnnotation(
         trigger: "Opening the professional home or modifying a personal widget."
         data: "Device authorization, the ph.fr session cookie, widget identifiers, and personal task or note changes."
         destination: WEBSITE
-        internal { contacts { email: "contact@ph.fr" } }
+        internal { contacts { email: "bonjour@ph.fr" } }
         user_data { type: OTHER }
         last_reviewed: "2026-12-04"
       }

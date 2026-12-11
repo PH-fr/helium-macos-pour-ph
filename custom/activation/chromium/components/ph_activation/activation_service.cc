@@ -69,7 +69,7 @@ constexpr net::NetworkTrafficAnnotationTag kTraffic =
         data: "Activation code, verification code, installation ID, public-key proof, software metadata, and the identifier of an app explicitly added or removed."
         destination: WEBSITE
         internal {
-          contacts { email: "contact@ph.fr" }
+          contacts { email: "bonjour@ph.fr" }
         }
         user_data {
           type: OTHER
@@ -91,7 +91,7 @@ constexpr net::NetworkTrafficAnnotationTag kReputationTraffic =
         data: "The normalized public hostname and the installation access token and proof."
         destination: WEBSITE
         internal {
-          contacts { email: "contact@ph.fr" }
+          contacts { email: "bonjour@ph.fr" }
         }
         user_data {
           type: OTHER
@@ -121,7 +121,7 @@ constexpr net::NetworkTrafficAnnotationTag kPartnerTraffic =
         trigger: "A user completes ph.fr passkey authentication on an enrolled workstation."
         data: "The installation access token, signed proof and opaque session lease."
         destination: WEBSITE
-        internal { contacts { email: "contact@ph.fr" } }
+        internal { contacts { email: "bonjour@ph.fr" } }
         user_data { type: OTHER }
         last_reviewed: "2026-12-09"
       }
