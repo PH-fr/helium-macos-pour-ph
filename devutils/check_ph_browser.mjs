@@ -8,6 +8,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { connectBrowserPipe } from './ph_browser_cdp.mjs'
 
 const binary = resolve(process.argv[2] ?? 'build/src/out/Default/ph.app/Contents/MacOS/Helium')
+const expectedVersion = process.argv[3]
 const profile = await mkdtemp(join(tmpdir(), 'ph-browser-check-'))
 const browser = spawn(binary, [
   '--headless', '--no-first-run', '--allow-chrome-scheme-url', '--remote-debugging-pipe',
@@ -32,8 +33,15 @@ const send = connectBrowserPipe(browser, event => {
 
 async function until(check, label) {
   for (let attempt = 0; attempt < 80; attempt++) {
-    const value = await check()
-    if (value) return value
+    try {
+      const value = await check()
+      if (value) return value
+    } catch (error) {
+      // A new document can briefly have no renderer context after navigation.
+      if (error.message !== 'Cannot find default execution context') {
+        throw new Error(label, { cause: error })
+      }
+    }
     await pause(125)
   }
   throw new Error(label)
@@ -54,6 +62,17 @@ try {
     target => target.type === 'page' && target.url,
   ), 'Aucun onglet de test ne s’est ouvert.')
   homeSession = await attach(home.targetId)
+  if (expectedVersion) {
+    const versionPage = await send('Target.createTarget', { url: 'chrome://version/' })
+    const versionSession = await attach(versionPage.targetId)
+    const version = await until(
+      () => evaluate(versionSession, `document.querySelector('#copy-content-helium > span')?.textContent.trim()`),
+      'La page de version ne s’est pas chargée.',
+    )
+    assert.equal(version, expectedVersion)
+    console.log(`Version affichée par le navigateur vérifiée (${version}).`)
+    await send('Target.closeTarget', { targetId: versionPage.targetId })
+  }
   await send('Runtime.enable', {}, homeSession)
   await send('Log.enable', {}, homeSession)
   const navigation = await send('Page.navigate', { url: 'ph://home/' }, homeSession)
